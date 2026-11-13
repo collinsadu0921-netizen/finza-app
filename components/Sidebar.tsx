@@ -38,6 +38,8 @@ import {
   workspaceBusinessIndustry,
 } from "@/lib/sidebar/sidebarWorkspaceBusiness"
 import { filterServiceNavSections } from "@/lib/nav/filterServiceNavSections"
+import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
+import { petroleumTaxNavItem } from "@/lib/service/petroleumTax/petroleumTaxNav"
 import {
   getServiceSidebarNavIcon,
   ServiceSidebarCediMark,
@@ -93,6 +95,7 @@ export default function Sidebar() {
   const [navRole, setNavRole] = useState<string | null>(null)
   const [navCustomPermissions, setNavCustomPermissions] = useState<CustomPermissions | null>(null)
   const [navPermsResolved, setNavPermsResolved] = useState(false)
+  const [petroleumTaxEnabled, setPetroleumTaxEnabled] = useState(false)
   const isAccountingPath = pathname?.startsWith("/accounting") ?? false
   const { canAccessTier } = useServiceSubscription()
 
@@ -462,6 +465,32 @@ export default function Sidebar() {
   const effectiveServiceBusinessId =
     effectiveIndustry === "service" ? urlBusinessId ?? serviceBusinessId ?? null : null
 
+  // Petroleum Tax module availability (tenant-scoped, fail closed → item hidden).
+  // Drives nav visibility only — the page and API re-check availability server-side.
+  useEffect(() => {
+    let cancelled = false
+    const targetBusinessId =
+      effectiveIndustry === "service" && !isAccountantFirmUser
+        ? urlBusinessId ?? serviceBusinessId
+        : null
+    if (!targetBusinessId) {
+      setPetroleumTaxEnabled(false)
+      return
+    }
+    ;(async () => {
+      try {
+        const enabled = await isPetroleumTaxModuleEnabled(supabase, targetBusinessId)
+        if (!cancelled) setPetroleumTaxEnabled(enabled)
+      } catch (err) {
+        console.error("Error loading Petroleum Tax module availability:", err)
+        if (!cancelled) setPetroleumTaxEnabled(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [effectiveIndustry, isAccountantFirmUser, urlBusinessId, serviceBusinessId])
+
   const getMenuSections = (): MenuSection[] => {
     // If industry is not loaded yet and we don't have service deep-link context, return empty array (no menu)
     if (!effectiveIndustry) {
@@ -572,6 +601,9 @@ export default function Sidebar() {
               route: buildServiceRoute("/service/accounting/cit", effectiveServiceBusinessId ?? undefined),
               minTier: "business",
             },
+            ...(petroleumTaxEnabled
+              ? [petroleumTaxNavItem(effectiveServiceBusinessId)]
+              : []),
           ],
         })
       const accountingBusinessId = effectiveServiceBusinessId

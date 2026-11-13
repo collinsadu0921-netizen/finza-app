@@ -31,6 +31,7 @@ export const ROUTE_PERMISSION_RULES: Array<{ prefix: string; permission: Permiss
   { prefix: "/service/jobs", permission: "jobs.view" },
   { prefix: "/service/services", permission: "jobs.view" },
   { prefix: "/service/materials", permission: "jobs.view" },
+  { prefix: "/service/petroleum-tax", permission: "accounting.view" },
   { prefix: "/service/health", permission: "accounting.view" },
   { prefix: "/service/invitations", permission: "settings.view" },
   { prefix: "/service/settings", permission: "settings.view" },
