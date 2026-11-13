@@ -80,7 +80,18 @@ describe("loadPetroleumReferenceData", () => {
         { id: "c1", code: "SPT", name: "Special Petroleum Tax", classification: "statutory_tax", source_id: SOURCE },
       ],
       windows: [
-        { id: WINDOW, window_code: "2026-01-A", start_date: "2026-01-01", end_date: "2026-01-15", source_id: SOURCE },
+        {
+          id: WINDOW,
+          window_code: "2026-01-A",
+          start_date: "2026-01-01",
+          end_date: "2026-01-15",
+          publication_reference: null,
+          notes: null,
+          source_id: SOURCE,
+          applicability: "specific_products",
+          superseded_by_window_id: null,
+          superseded_at: null,
+        },
       ],
       windowProducts: [
         { window_id: WINDOW, product_id: PETROL },

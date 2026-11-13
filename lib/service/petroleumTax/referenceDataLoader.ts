@@ -38,6 +38,11 @@ export type PetroleumReferencePricingWindow = {
   publication_reference: string | null
   notes: string | null
   source_id: string
+  /** 'all_products' (general) or 'specific_products' (product-specific exception). */
+  applicability: "all_products" | "specific_products"
+  /** Set when this window has been superseded by a corrected record (history retained). */
+  superseded_by_window_id: string | null
+  superseded_at: string | null
   product_ids: string[]
 }
 
@@ -79,7 +84,7 @@ export async function loadPetroleumReferenceData(
       supabase
         .from("petroleum_pricing_windows")
         .select(
-          "id, window_code, start_date, end_date, publication_reference, notes, source_id"
+          "id, window_code, start_date, end_date, publication_reference, notes, source_id, applicability, superseded_by_window_id, superseded_at"
         )
         .order("start_date", { ascending: false }),
       supabase

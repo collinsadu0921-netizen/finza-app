@@ -36,8 +36,19 @@ type AdminConfig = {
   sourceRow?: Record<string, unknown> | null
   /** Rows returned when verifying product_ids (pricing-windows route). */
   foundProducts?: Array<Record<string, unknown>>
-  /** Existing windows for the overlap pre-check. */
-  existingWindows?: Array<{ start_date: string; end_date: string }>
+  /** Existing windows for the scope-aware conflict pre-check. */
+  existingWindows?: Array<{
+    id: string
+    window_code?: string
+    applicability: string
+    superseded_by_window_id: string | null
+    start_date: string
+    end_date: string
+  }>
+  /** Existing product applicability rows. */
+  links?: Array<{ window_id: string; product_id: string }>
+  /** Result of the supersession update. */
+  updateResult?: { data: Record<string, unknown> | null; error: { code?: string; message: string } | null }
   /** Result of the main insert/upsert. */
   writeResult?: { data: Record<string, unknown> | null; error: { code?: string; message: string } | null }
 }
@@ -49,6 +60,13 @@ function createMockAdminClient(config: AdminConfig = {}) {
   const writeSelect = jest.fn().mockReturnValue({ single: writeSingle })
   const upsert = jest.fn().mockReturnValue({ select: writeSelect })
   const insert = jest.fn().mockReturnValue({ select: writeSelect })
+  const updateSingle = jest.fn().mockResolvedValue(
+    config.updateResult ?? { data: null, error: null }
+  )
+  const isNode = { select: jest.fn().mockReturnValue({ single: updateSingle }) }
+  const eqNode = { is: jest.fn().mockReturnValue(isNode) }
+  const updateChain = { eq: jest.fn().mockReturnValue(eqNode) }
+  const update = jest.fn().mockReturnValue(updateChain)
   const del = jest.fn().mockReturnValue({ eq: jest.fn().mockResolvedValue({ error: null }) })
   const linkInsert = jest.fn().mockResolvedValue({ error: null })
 
@@ -83,16 +101,20 @@ function createMockAdminClient(config: AdminConfig = {}) {
           error: null,
         }),
         insert,
+        update,
         delete: del,
       }
     }
     if (table === "petroleum_pricing_window_products") {
-      return { insert: linkInsert }
+      return {
+        select: jest.fn().mockResolvedValue({ data: config.links ?? [], error: null }),
+        insert: linkInsert,
+      }
     }
     return {}
   })
 
-  return { from, upsert, insert, linkInsert, del }
+  return { from, upsert, insert, linkInsert, del, update }
 }
 
 function founderContext(admin: ReturnType<typeof createMockAdminClient>) {
@@ -277,7 +299,19 @@ describe("POST /api/service/petroleum-tax/admin/pricing-windows", () => {
     start_date: "2026-01-01",
     end_date: "2026-01-15",
     source_id: SOURCE_ID,
-    product_ids: [PETROL_ID],
+  }
+  const PETROL_ID = "aaaaaaa0-0000-4000-8000-000000000001"
+  const LPG_ID = "aaaaaaa0-0000-4000-8000-000000000002"
+  const OLD_LPG_WINDOW_ID = "bbbbbbb0-0000-4000-8000-000000000001"
+  const GENERAL_WINDOW_ID = "bbbbbbb0-0000-4000-8000-000000000002"
+  const DIESEL_WINDOW_ID = "bbbbbbb0-0000-4000-8000-000000000003"
+  const OLD_LPG_WINDOW = {
+    id: OLD_LPG_WINDOW_ID,
+    window_code: "2026-01-LPG",
+    applicability: "specific_products",
+    superseded_by_window_id: null,
+    start_date: "2026-01-01",
+    end_date: "2026-01-15",
   }
 
   function mockFounder(admin: ReturnType<typeof createMockAdminClient>) {
@@ -299,16 +333,42 @@ describe("POST /api/service/petroleum-tax/admin/pricing-windows", () => {
 
   it("returns 400 when a product_id is not in the catalogue", async () => {
     mockFounder(createMockAdminClient({ foundProducts: [] }))
-    const res = await POSTWindow(postRequest(validWindow))
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        applicability: "specific_products",
+        product_ids: [PETROL_ID],
+      })
+    )
     expect(res.status).toBe(400)
     expect((await res.json()).code).toBe("INVALID_REFERENCE")
   })
 
-  it("returns 409 when the window overlaps an existing window (inclusive boundaries)", async () => {
+  it("returns 400 when scope and applicability disagree", async () => {
+    mockFounder(createMockAdminClient())
+    const noProducts = await POSTWindow(
+      postRequest({ ...validWindow, applicability: "specific_products" })
+    )
+    expect(noProducts.status).toBe(400)
+
+    const generalWithProducts = await POSTWindow(
+      postRequest({ ...validWindow, product_ids: [PETROL_ID] })
+    )
+    expect(generalWithProducts.status).toBe(400)
+  })
+
+  it("returns 409 when a general window overlaps an existing current general window", async () => {
     mockFounder(
       createMockAdminClient({
-        foundProducts: [{ id: PETROL_ID }],
-        existingWindows: [{ start_date: "2026-01-01", end_date: "2026-01-15" }],
+        existingWindows: [
+          {
+            id: GENERAL_WINDOW_ID,
+            applicability: "all_products",
+            superseded_by_window_id: null,
+            start_date: "2026-01-01",
+            end_date: "2026-01-15",
+          },
+        ],
       })
     )
     // Starts on the 15th: inclusive boundary contact with the 1st-15th window.
@@ -319,24 +379,230 @@ describe("POST /api/service/petroleum-tax/admin/pricing-windows", () => {
     expect((await res.json()).code).toBe("CONFLICTING_WINDOW")
   })
 
-  it("records a non-overlapping window with product applicability (201)", async () => {
+  it("records windows for different products over the same dates (201)", async () => {
     const admin = createMockAdminClient({
       foundProducts: [{ id: PETROL_ID }],
-      existingWindows: [{ start_date: "2026-01-01", end_date: "2026-01-15" }],
-      writeResult: { data: { id: "w1", window_code: "2026-01-B" }, error: null },
+      existingWindows: [
+        {
+          id: DIESEL_WINDOW_ID,
+          applicability: "specific_products",
+          superseded_by_window_id: null,
+          start_date: "2026-01-01",
+          end_date: "2026-01-15",
+        },
+      ],
+      links: [{ window_id: DIESEL_WINDOW_ID, product_id: "diesel-id" }],
+      writeResult: { data: { id: "w-petrol", window_code: "2026-01-PETROL" }, error: null },
     })
     mockFounder(admin)
 
     const res = await POSTWindow(
       postRequest({
         ...validWindow,
-        window_code: "2026-01-B",
-        start_date: "2026-01-16",
-        end_date: "2026-01-31",
+        window_code: "2026-01-PETROL",
+        applicability: "specific_products",
+        product_ids: [PETROL_ID],
       })
     )
     expect(res.status).toBe(201)
-    expect(admin.linkInsert).toHaveBeenCalledWith([{ window_id: "w1", product_id: PETROL_ID }])
+    expect(admin.insert).toHaveBeenCalled()
+  })
+
+  it("records a product-specific exception overlapping the general window (201)", async () => {
+    const admin = createMockAdminClient({
+      foundProducts: [{ id: LPG_ID }],
+      existingWindows: [
+        {
+          id: GENERAL_WINDOW_ID,
+          applicability: "all_products",
+          superseded_by_window_id: null,
+          start_date: "2026-01-01",
+          end_date: "2026-01-15",
+        },
+      ],
+      writeResult: { data: { id: "w-lpg-ex", window_code: "2026-01-LPG-EX" }, error: null },
+    })
+    mockFounder(admin)
+
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        window_code: "2026-01-LPG-EX",
+        start_date: "2026-01-08",
+        end_date: "2026-01-15",
+        applicability: "specific_products",
+        product_ids: [LPG_ID],
+      })
+    )
+    expect(res.status).toBe(201)
+  })
+
+  it("returns 409 for conflicting windows claiming the same product", async () => {
+    mockFounder(
+      createMockAdminClient({
+        foundProducts: [{ id: LPG_ID }],
+        existingWindows: [OLD_LPG_WINDOW],
+        links: [{ window_id: OLD_LPG_WINDOW.id, product_id: LPG_ID }],
+      })
+    )
+
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        window_code: "2026-01-LPG-REV",
+        applicability: "specific_products",
+        product_ids: [LPG_ID],
+      })
+    )
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe("CONFLICTING_WINDOW")
+  })
+
+  it("supersedes a current window: old is marked, replacement inserted (201)", async () => {
+    const admin = createMockAdminClient({
+      foundProducts: [{ id: LPG_ID }],
+      existingWindows: [OLD_LPG_WINDOW],
+      links: [{ window_id: OLD_LPG_WINDOW.id, product_id: LPG_ID }],
+      updateResult: { data: { id: OLD_LPG_WINDOW.id }, error: null },
+      writeResult: { data: { id: "w-lpg-new", window_code: "2026-01-LPG-REV" }, error: null },
+    })
+    mockFounder(admin)
+
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        window_code: "2026-01-LPG-REV",
+        applicability: "specific_products",
+        product_ids: [LPG_ID],
+        supersedes_window_id: OLD_LPG_WINDOW.id,
+      })
+    )
+    expect(res.status).toBe(201)
+    // The old window is marked superseded with the replacement's id, and the
+    // replacement is inserted with that pre-generated id.
+    expect(admin.update).toHaveBeenCalledWith(
+      expect.objectContaining({ superseded_by_window_id: expect.any(String) })
+    )
+    const updatePayload = (admin.update as jest.Mock).mock.calls[0][0] as {
+      superseded_by_window_id: string
+    }
+    expect(admin.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ id: updatePayload.superseded_by_window_id })
+    )
+    expect(admin.linkInsert).toHaveBeenCalled()
+  })
+
+  it("rejects supersession with a different applicability scope (400)", async () => {
+    mockFounder(
+      createMockAdminClient({
+        foundProducts: [{ id: LPG_ID }],
+        existingWindows: [
+          {
+            id: GENERAL_WINDOW_ID,
+            applicability: "all_products",
+            superseded_by_window_id: null,
+            start_date: "2026-01-01",
+            end_date: "2026-01-15",
+          },
+        ],
+      })
+    )
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        applicability: "specific_products",
+        product_ids: [LPG_ID],
+        supersedes_window_id: GENERAL_WINDOW_ID,
+      })
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe("INVALID_SUPERSESSION_SCOPE")
+  })
+
+  it("rejects supersession covering different products (400)", async () => {
+    mockFounder(
+      createMockAdminClient({
+        foundProducts: [{ id: PETROL_ID }],
+        existingWindows: [OLD_LPG_WINDOW],
+        links: [{ window_id: OLD_LPG_WINDOW.id, product_id: LPG_ID }],
+      })
+    )
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        applicability: "specific_products",
+        product_ids: [PETROL_ID],
+        supersedes_window_id: OLD_LPG_WINDOW.id,
+      })
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe("INVALID_SUPERSESSION_SCOPE")
+  })
+
+  it("rejects superseding a window that is already superseded (409)", async () => {
+    mockFounder(
+      createMockAdminClient({
+        foundProducts: [{ id: LPG_ID }],
+        existingWindows: [
+          { ...OLD_LPG_WINDOW, superseded_by_window_id: "bbbbbbb0-0000-4000-8000-000000000004" },
+        ],
+        links: [{ window_id: OLD_LPG_WINDOW.id, product_id: LPG_ID }],
+      })
+    )
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        applicability: "specific_products",
+        product_ids: [LPG_ID],
+        supersedes_window_id: OLD_LPG_WINDOW.id,
+      })
+    )
+    expect(res.status).toBe(409)
+    expect((await res.json()).code).toBe("ALREADY_SUPERSEDED")
+  })
+
+  it("returns 400 when supersedes_window_id does not exist", async () => {
+    mockFounder(createMockAdminClient({ existingWindows: [] }))
+    const res = await POSTWindow(
+      postRequest({ ...validWindow, supersedes_window_id: "99999999-9999-4999-8999-999999999999" })
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).code).toBe("INVALID_REFERENCE")
+  })
+
+  it("reverts the supersession when the replacement insert fails", async () => {
+    const admin = createMockAdminClient({
+      foundProducts: [{ id: LPG_ID }],
+      existingWindows: [OLD_LPG_WINDOW],
+      links: [{ window_id: OLD_LPG_WINDOW.id, product_id: LPG_ID }],
+      updateResult: { data: { id: OLD_LPG_WINDOW.id }, error: null },
+      writeResult: { data: null, error: { code: "23505", message: "duplicate key" } },
+    })
+    mockFounder(admin)
+
+    const res = await POSTWindow(
+      postRequest({
+        ...validWindow,
+        applicability: "specific_products",
+        product_ids: [LPG_ID],
+        supersedes_window_id: OLD_LPG_WINDOW.id,
+      })
+    )
+    expect(res.status).toBe(409)
+    const updateCalls = (admin.update as jest.Mock).mock.calls.map((c) => c[0])
+    expect(updateCalls).toContainEqual({
+      superseded_by_window_id: null,
+      superseded_at: null,
+    })
+  })
+
+  it("maps a database exclusion violation to 409", async () => {
+    const admin = createMockAdminClient({
+      writeResult: { data: null, error: { code: "23P01", message: "exclusion" } },
+    })
+    mockFounder(admin)
+    const res = await POSTWindow(postRequest(validWindow))
+    expect(res.status).toBe(409)
   })
 
   it("rolls back the window when product applicability links fail", async () => {
@@ -347,19 +613,11 @@ describe("POST /api/service/petroleum-tax/admin/pricing-windows", () => {
     admin.linkInsert.mockResolvedValue({ error: { message: "link failure" } })
     mockFounder(admin)
 
-    const res = await POSTWindow(postRequest(validWindow))
+    const res = await POSTWindow(
+      postRequest({ ...validWindow, applicability: "specific_products", product_ids: [PETROL_ID] })
+    )
     expect(res.status).toBe(500)
     expect(admin.del).toHaveBeenCalled()
-  })
-
-  it("maps a database exclusion violation to 409", async () => {
-    const admin = createMockAdminClient({
-      foundProducts: [{ id: PETROL_ID }],
-      writeResult: { data: null, error: { code: "23P01", message: "exclusion" } },
-    })
-    mockFounder(admin)
-    const res = await POSTWindow(postRequest(validWindow))
-    expect(res.status).toBe(409)
   })
 })
 

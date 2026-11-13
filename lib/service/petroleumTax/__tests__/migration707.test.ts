@@ -70,9 +70,56 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
     )
   })
 
-  it("prevents overlapping pricing windows (daterange EXCLUDE) and validates dates", () => {
-    expect(sql).toMatch(/EXCLUDE\s+USING\s+GIST\s*\(daterange\(start_date,\s*end_date,\s*'\[\]'\)\s+WITH\s+&&\)/i)
+  it("prevents conflicting overlaps at the database level with SCOPED daterange EXCLUDE constraints", () => {
+    // General windows: two current general windows cannot overlap.
+    expect(sql).toMatch(
+      /EXCLUDE\s+USING\s+GIST\s*\(daterange\(start_date,\s*end_date,\s*'\[\]'\)\s+WITH\s+&&\)\s*\n?\s*WHERE\s*\(applicability\s*=\s*'all_products'\s+AND\s+superseded_by_window_id\s+IS\s+NULL\)/i
+    )
+    // Product applicability: two current windows cannot claim the same product
+    // for overlapping dates (windows for different products may overlap).
+    expect(sql).toMatch(
+      /EXCLUDE\s+USING\s+GIST\s*\(\s*product_id\s+WITH\s*=,\s*daterange\(start_date,\s*end_date,\s*'\[\]'\)\s+WITH\s+&&\s*\)\s*\n?\s*WHERE\s*\(is_current\)/i
+    )
     expect(sql).toMatch(/CHECK\s*\(end_date\s*>=\s*start_date\)/)
+    // Exactly two scoped (partial) exclusion constraints — no global overlap ban.
+    const constraintBlocks = sql
+      .split(/CONSTRAINT\s+petroleum_[a-z_]+\s*\n?\s*EXCLUDE USING GIST/)
+      .slice(1)
+    expect(constraintBlocks.length).toBe(2)
+    for (const block of constraintBlocks) {
+      expect(block).toMatch(/WITH\s+&&/)
+      expect(block).toMatch(/WHERE\s*\(/)
+    }
+  })
+
+  it("distinguishes general and product-specific windows (applicability scope)", () => {
+    expect(sql).toMatch(
+      /applicability TEXT NOT NULL DEFAULT 'all_products'\s*\n?\s*CHECK\s*\(applicability IN \('all_products',\s*'specific_products'\)\)/i
+    )
+  })
+
+  it("supports authorized supersession while retaining historical windows", () => {
+    expect(sql).toMatch(
+      /superseded_by_window_id UUID REFERENCES public\.petroleum_pricing_windows\(id\)/
+    )
+    expect(sql).toMatch(/superseded_at TIMESTAMPTZ/)
+    // No delete policy or grant anywhere: superseded history is never removed.
+    expect(sql).not.toMatch(/FOR DELETE/i)
+  })
+
+  it("keeps applicability rows in sync with their window (database triggers)", () => {
+    expect(sql).toMatch(
+      /CREATE TRIGGER petroleum_pricing_window_products_sync\s*\n?\s*BEFORE INSERT OR UPDATE OF window_id,\s*product_id ON public\.petroleum_pricing_window_products/i
+    )
+    expect(sql).toMatch(
+      /CREATE TRIGGER petroleum_pricing_window_products_on_supersession\s*\n?\s*AFTER UPDATE OF superseded_by_window_id ON public\.petroleum_pricing_windows/i
+    )
+    // The sync trigger rejects applicability rows on general windows.
+    expect(sql).toMatch(/PETROLEUM_WINDOW_SCOPE_INVALID/i)
+    // Trigger functions are not directly executable by tenants.
+    expect(sql).toMatch(
+      /REVOKE ALL ON FUNCTION public\.petroleum_pricing_window_products_sync\(\) FROM PUBLIC, anon, authenticated/i
+    )
   })
 
   it("requires provenance: products, components and windows reference a recorded source", () => {

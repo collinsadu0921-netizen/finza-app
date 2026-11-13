@@ -247,6 +247,8 @@ export function validatePetroleumComponentInput(raw: unknown): ValidationResult<
 
 // ─── Pricing windows ─────────────────────────────────────────────────────────
 
+export type PetroleumPricingWindowApplicability = "all_products" | "specific_products"
+
 export type PetroleumPricingWindowInput = {
   window_code: string
   start_date: string
@@ -254,7 +256,11 @@ export type PetroleumPricingWindowInput = {
   publication_reference: string | null
   notes: string | null
   source_id: string
+  /** 'all_products' (default) = general window; 'specific_products' requires product_ids. */
+  applicability: PetroleumPricingWindowApplicability
   product_ids: string[]
+  /** Authorized replacement: the current window this new window supersedes. */
+  supersedes_window_id: string | null
 }
 
 export function validatePetroleumPricingWindowInput(raw: unknown): ValidationResult<PetroleumPricingWindowInput> {
@@ -295,6 +301,18 @@ export function validatePetroleumPricingWindowInput(raw: unknown): ValidationRes
   const sourceId = validateUuid(raw.source_id, "source_id")
   if (!sourceId.ok) return sourceId
 
+  const applicabilityRaw =
+    typeof raw.applicability === "string" && raw.applicability.trim() !== ""
+      ? (raw.applicability as string).trim()
+      : "all_products"
+  if (applicabilityRaw !== "all_products" && applicabilityRaw !== "specific_products") {
+    return {
+      ok: false,
+      error: "applicability must be one of: all_products, specific_products",
+    }
+  }
+  const applicability = applicabilityRaw as PetroleumPricingWindowApplicability
+
   const productIds: string[] = []
   if (raw.product_ids != null) {
     if (!Array.isArray(raw.product_ids)) {
@@ -307,6 +325,22 @@ export function validatePetroleumPricingWindowInput(raw: unknown): ValidationRes
     }
   }
 
+  if (applicability === "specific_products" && productIds.length === 0) {
+    return {
+      ok: false,
+      error: "specific_products windows require at least one product_id",
+    }
+  }
+  if (applicability === "all_products" && productIds.length > 0) {
+    return {
+      ok: false,
+      error: "all_products (general) windows must not declare product_ids",
+    }
+  }
+
+  const supersedes = validateOptionalUuid(raw.supersedes_window_id, "supersedes_window_id")
+  if (!supersedes.ok) return supersedes
+
   return {
     ok: true,
     value: {
@@ -316,7 +350,9 @@ export function validatePetroleumPricingWindowInput(raw: unknown): ValidationRes
       publication_reference: publicationReference,
       notes,
       source_id: sourceId.value,
+      applicability,
       product_ids: productIds,
+      supersedes_window_id: supersedes.value,
     },
   }
 }
@@ -333,6 +369,50 @@ export function petroleumPricingWindowOverlapsExisting(
   return existing.some(
     (w) => candidate.start_date <= w.end_date && w.start_date <= candidate.end_date
   )
+}
+
+/** A window as loaded for conflict checking (current or superseded). */
+export type ExistingPetroleumPricingWindow = {
+  id: string
+  applicability: string
+  superseded_by_window_id: string | null
+  start_date: string
+  end_date: string
+  product_ids: string[]
+}
+
+/**
+ * Scope-aware conflict detection, mirroring the database constraints:
+ * - two current GENERAL windows may not overlap;
+ * - two current SPECIFIC windows may not overlap on a shared product —
+ *   windows for different products never conflict;
+ * - a specific window never conflicts with a general window (that is the
+ *   sanctioned exception model: specific takes precedence for its products);
+ * - superseded windows never conflict (authorized supersession resolves it).
+ */
+export function findPetroleumPricingWindowConflicts(
+  candidate: {
+    start_date: string
+    end_date: string
+    applicability: string
+    product_ids: string[]
+  },
+  existing: ExistingPetroleumPricingWindow[]
+): ExistingPetroleumPricingWindow[] {
+  return existing.filter((window) => {
+    if (window.superseded_by_window_id != null) return false
+    if (
+      candidate.start_date > window.end_date ||
+      window.start_date > candidate.end_date
+    ) {
+      return false
+    }
+    if (candidate.applicability === "all_products") {
+      return window.applicability === "all_products"
+    }
+    if (window.applicability !== "specific_products") return false
+    return candidate.product_ids.some((id) => window.product_ids.includes(id))
+  })
 }
 
 // ─── Reference sources ───────────────────────────────────────────────────────

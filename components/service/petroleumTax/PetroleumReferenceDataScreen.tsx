@@ -181,8 +181,8 @@ export default function PetroleumReferenceDataScreen({ snapshot }: Props) {
             NPA pricing windows
           </h2>
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            Official reference periods. Historical windows are retained; overlapping windows are
-            rejected.
+            Official reference periods. Product-specific windows take precedence over general
+            windows for their products; superseded windows are retained as history.
           </p>
           {pricingWindows.length === 0 ? (
             <div className="mt-4">
@@ -201,21 +201,36 @@ export default function PetroleumReferenceDataScreen({ snapshot }: Props) {
                       <span className="font-mono text-xs text-gray-500 dark:text-gray-400">
                         {window.window_code}
                       </span>
-                      <span className="text-sm font-medium text-gray-900 dark:text-white">
-                        {window.start_date} → {window.end_date}
+                      <div className="flex items-center gap-2">
+                        {window.superseded_by_window_id != null && (
+                          <span className="rounded-full bg-gray-200 px-2.5 py-0.5 text-xs font-medium text-gray-600 dark:bg-gray-700 dark:text-gray-300">
+                            Superseded
+                          </span>
+                        )}
+                        <span className="text-sm font-medium text-gray-900 dark:text-white">
+                          {window.start_date} → {window.end_date}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                        {window.applicability === "specific_products"
+                          ? "Product-specific"
+                          : "General (all products)"}
                       </span>
+                      {window.applicability === "specific_products" &&
+                        window.product_ids.length > 0 && (
+                          <span className="text-xs text-gray-500 dark:text-gray-400">
+                            Products:{" "}
+                            {window.product_ids
+                              .map((id) => productsById.get(id)?.code ?? id)
+                              .join(", ")}
+                          </span>
+                        )}
                     </div>
                     {window.publication_reference && (
                       <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
                         {window.publication_reference}
-                      </p>
-                    )}
-                    {window.product_ids.length > 0 && (
-                      <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                        Applicable products:{" "}
-                        {window.product_ids
-                          .map((id) => productsById.get(id)?.code ?? id)
-                          .join(", ")}
                       </p>
                     )}
                     {source && (

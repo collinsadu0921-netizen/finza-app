@@ -12,6 +12,7 @@ import {
   validatePetroleumComponentInput,
   validatePetroleumPricingWindowInput,
   petroleumPricingWindowOverlapsExisting,
+  findPetroleumPricingWindowConflicts,
   validatePetroleumSourceInput,
   validatePetroleumProductMappingInput,
   PETROLEUM_MEASUREMENT_UNITS,
@@ -130,8 +131,13 @@ describe("validatePetroleumPricingWindowInput", () => {
     source_id: SOURCE_ID,
   }
 
-  it("accepts the normal first-half window and second-half window", () => {
-    expect(validatePetroleumPricingWindowInput(validWindow).ok).toBe(true)
+  it("accepts the normal first-half window and second-half window (general by default)", () => {
+    const general = validatePetroleumPricingWindowInput(validWindow)
+    expect(general.ok).toBe(true)
+    if (general.ok) {
+      expect(general.value.applicability).toBe("all_products")
+      expect(general.value.supersedes_window_id).toBeNull()
+    }
     expect(
       validatePetroleumPricingWindowInput({
         ...validWindow,
@@ -153,6 +159,32 @@ describe("validatePetroleumPricingWindowInput", () => {
     ).toBe(true)
   })
 
+  it("requires product_ids on specific_products windows and forbids them on general windows", () => {
+    const specific = validatePetroleumPricingWindowInput({
+      ...validWindow,
+      applicability: "specific_products",
+      product_ids: [PRODUCT_ID],
+    })
+    expect(specific.ok).toBe(true)
+    if (specific.ok) expect(specific.value.applicability).toBe("specific_products")
+
+    expect(
+      validatePetroleumPricingWindowInput({ ...validWindow, applicability: "specific_products" }).ok
+    ).toBe(false)
+    expect(
+      validatePetroleumPricingWindowInput({ ...validWindow, product_ids: [PRODUCT_ID] }).ok
+    ).toBe(false)
+  })
+
+  it("validates the supersedes reference", () => {
+    expect(
+      validatePetroleumPricingWindowInput({ ...validWindow, supersedes_window_id: PRODUCT_ID }).ok
+    ).toBe(true)
+    expect(
+      validatePetroleumPricingWindowInput({ ...validWindow, supersedes_window_id: "junk" }).ok
+    ).toBe(false)
+  })
+
   it("rejects end dates before start dates and malformed dates", () => {
     expect(
       validatePetroleumPricingWindowInput({ ...validWindow, end_date: "2025-12-31" }).ok
@@ -160,11 +192,15 @@ describe("validatePetroleumPricingWindowInput", () => {
     expect(validatePetroleumPricingWindowInput({ ...validWindow, start_date: "01/01/2026" }).ok).toBe(false)
     expect(validatePetroleumPricingWindowInput({ ...validWindow, end_date: null }).ok).toBe(false)
     expect(validatePetroleumPricingWindowInput({ ...validWindow, source_id: "abc" }).ok).toBe(false)
+    expect(
+      validatePetroleumPricingWindowInput({ ...validWindow, applicability: "some_products" }).ok
+    ).toBe(false)
   })
 
   it("validates product applicability ids", () => {
     const result = validatePetroleumPricingWindowInput({
       ...validWindow,
+      applicability: "specific_products",
       product_ids: [PRODUCT_ID, "not-a-uuid"],
     })
     expect(result.ok).toBe(false)
@@ -200,6 +236,90 @@ describe("petroleumPricingWindowOverlapsExisting", () => {
 
   it("returns false against an empty catalogue", () => {
     expect(petroleumPricingWindowOverlapsExisting(firstHalf, [])).toBe(false)
+  })
+})
+
+describe("findPetroleumPricingWindowConflicts (scope-aware)", () => {
+  const GENERAL = {
+    id: "w-general",
+    applicability: "all_products",
+    superseded_by_window_id: null,
+    start_date: "2026-01-01",
+    end_date: "2026-01-15",
+    product_ids: [],
+  }
+  const LPG_WINDOW = {
+    id: "w-lpg",
+    applicability: "specific_products",
+    superseded_by_window_id: null,
+    start_date: "2026-01-05",
+    end_date: "2026-01-10",
+    product_ids: ["lpg-id"],
+  }
+  const DIESEL_WINDOW = {
+    id: "w-diesel",
+    applicability: "specific_products",
+    superseded_by_window_id: null,
+    start_date: "2026-01-01",
+    end_date: "2026-01-15",
+    product_ids: ["diesel-id"],
+  }
+  const existing = [GENERAL, LPG_WINDOW, DIESEL_WINDOW]
+
+  it("lets windows for different products overlap the same dates", () => {
+    const candidate = {
+      start_date: "2026-01-01",
+      end_date: "2026-01-15",
+      applicability: "specific_products",
+      product_ids: ["petrol-id"],
+    }
+    expect(findPetroleumPricingWindowConflicts(candidate, existing)).toEqual([])
+  })
+
+  it("lets a product-specific exception overlap the general window", () => {
+    const candidate = {
+      start_date: "2026-01-08",
+      end_date: "2026-01-15",
+      applicability: "specific_products",
+      product_ids: ["petrol-id"],
+    }
+    expect(findPetroleumPricingWindowConflicts(candidate, existing)).toEqual([])
+  })
+
+  it("rejects a conflicting window for the same product and dates", () => {
+    const candidate = {
+      start_date: "2026-01-09",
+      end_date: "2026-01-12",
+      applicability: "specific_products",
+      product_ids: ["lpg-id"],
+    }
+    const conflicts = findPetroleumPricingWindowConflicts(candidate, existing)
+    expect(conflicts.map((w) => w.id)).toEqual(["w-lpg"])
+  })
+
+  it("rejects overlapping general windows", () => {
+    const candidate = {
+      start_date: "2026-01-15",
+      end_date: "2026-01-31",
+      applicability: "all_products",
+      product_ids: [],
+    }
+    const conflicts = findPetroleumPricingWindowConflicts(candidate, existing)
+    expect(conflicts.map((w) => w.id)).toEqual(["w-general"])
+  })
+
+  it("never conflicts with superseded windows (authorized supersession resolves it)", () => {
+    const superseded = {
+      ...LPG_WINDOW,
+      superseded_by_window_id: "w-replacement",
+    }
+    const candidate = {
+      start_date: "2026-01-05",
+      end_date: "2026-01-10",
+      applicability: "specific_products",
+      product_ids: ["lpg-id"],
+    }
+    expect(findPetroleumPricingWindowConflicts(candidate, [GENERAL, superseded])).toEqual([])
   })
 })
 

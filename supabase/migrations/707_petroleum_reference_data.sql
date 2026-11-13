@@ -157,21 +157,36 @@ CREATE TABLE IF NOT EXISTS public.petroleum_pricing_windows (
     CHECK (publication_reference IS NULL OR length(BTRIM(publication_reference)) <= 200),
   notes TEXT
     CHECK (notes IS NULL OR length(BTRIM(notes)) <= 500),
+  -- Applicability scope. 'all_products' = the general official window (no
+  -- product rows). 'specific_products' = a product-specific official window
+  -- (requires applicability rows). A specific window MAY overlap a general
+  -- window: for its products it is the applicable exception (specific takes
+  -- precedence over general, deterministically).
+  applicability TEXT NOT NULL DEFAULT 'all_products'
+    CHECK (applicability IN ('all_products', 'specific_products')),
+  -- Supersession (authorized replacement of a window by a corrected record).
+  -- Set on the OLD record, pointing at its replacement. Superseded windows
+  -- are retained (history) but leave the conflict-prevention constraint set.
+  superseded_by_window_id UUID REFERENCES public.petroleum_pricing_windows(id),
+  superseded_at TIMESTAMPTZ,
   source_id UUID NOT NULL REFERENCES public.petroleum_reference_sources(id),
   created_by UUID NOT NULL REFERENCES auth.users(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT petroleum_pricing_windows_code_key UNIQUE (window_code),
-  -- Official windows may not overlap (same pattern as accounting_periods, 132).
-  -- The normal 1st-15th / 16th-month-end split is supported but NOT hardcoded:
-  -- any official date range is valid, including exceptional windows, as long
-  -- as it does not overlap an existing one.
+  -- Current GENERAL windows may not overlap each other (same btree_gist
+  -- daterange pattern as accounting_periods, 132). The normal 1st-15th /
+  -- 16th-month-end split is supported but NOT hardcoded: any official date
+  -- range is valid. Product-specific windows and superseded records are
+  -- excluded from this constraint; same-product conflicts are prevented on
+  -- petroleum_pricing_window_products instead.
   CONSTRAINT petroleum_pricing_windows_no_overlap
     EXCLUDE USING GIST (daterange(start_date, end_date, '[]') WITH &&)
+    WHERE (applicability = 'all_products' AND superseded_by_window_id IS NULL)
 );
 
 COMMENT ON TABLE public.petroleum_pricing_windows IS
-  'Official NPA pricing-window references. Historical windows are retained; a later window never overwrites an earlier one. Definitions only — no prices, rates or price deployment.';
+  'Official NPA pricing-window references. General (all_products) and product-specific windows are distinguished by applicability; a product-specific window may overlap the general window (it takes precedence for its products). Superseded windows are retained as history. Windows are regulatory references only — selling prices are set independently by the OMC; no prices, rates or price deployment exist here.';
 
 DROP TRIGGER IF EXISTS petroleum_pricing_windows_updated_at ON public.petroleum_pricing_windows;
 CREATE TRIGGER petroleum_pricing_windows_updated_at
@@ -180,14 +195,91 @@ CREATE TRIGGER petroleum_pricing_windows_updated_at
   EXECUTE FUNCTION public.update_updated_at_column();
 
 -- Product applicability, only where supported by source evidence.
+-- Dates and is_current are denormalized from the parent window and kept in
+-- sync by trigger so the conflict constraint below cannot be bypassed or
+-- drift.
 CREATE TABLE IF NOT EXISTS public.petroleum_pricing_window_products (
   window_id UUID NOT NULL REFERENCES public.petroleum_pricing_windows(id) ON DELETE CASCADE,
   product_id UUID NOT NULL REFERENCES public.petroleum_products(id),
-  CONSTRAINT petroleum_pricing_window_products_pk PRIMARY KEY (window_id, product_id)
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL
+    CHECK (end_date >= start_date),
+  is_current BOOLEAN NOT NULL DEFAULT TRUE,
+  CONSTRAINT petroleum_pricing_window_products_pk PRIMARY KEY (window_id, product_id),
+  -- Two CURRENT windows may not claim the same product for overlapping dates.
+  -- Windows for different products may overlap freely, and a product-specific
+  -- window may overlap the general window (different constraint sets).
+  CONSTRAINT petroleum_pricing_window_products_no_conflict
+    EXCLUDE USING GIST (
+      product_id WITH =,
+      daterange(start_date, end_date, '[]') WITH &&
+    )
+    WHERE (is_current)
 );
 
 COMMENT ON TABLE public.petroleum_pricing_window_products IS
-  'Product applicability of an NPA pricing window, recorded only where the official source supports it.';
+  'Product applicability of an NPA pricing window (specific_products windows only). Enforced at the database level: two current windows cannot claim the same product for overlapping dates; superseded windows leave the constraint set.';
+
+-- Keep applicability rows consistent with their parent window and validate
+-- every applicability change against it (scope, dates, currency).
+CREATE OR REPLACE FUNCTION public.petroleum_pricing_window_products_sync()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  w RECORD;
+BEGIN
+  SELECT applicability, start_date, end_date, superseded_by_window_id
+    INTO w
+  FROM public.petroleum_pricing_windows
+  WHERE id = NEW.window_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_NOT_FOUND: pricing window % does not exist', NEW.window_id;
+  END IF;
+
+  IF w.applicability <> 'specific_products' THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_SCOPE_INVALID: product applicability rows are allowed only on specific_products windows';
+  END IF;
+
+  NEW.start_date := w.start_date;
+  NEW.end_date := w.end_date;
+  NEW.is_current := (w.superseded_by_window_id IS NULL);
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS petroleum_pricing_window_products_sync
+  ON public.petroleum_pricing_window_products;
+CREATE TRIGGER petroleum_pricing_window_products_sync
+  BEFORE INSERT OR UPDATE OF window_id, product_id ON public.petroleum_pricing_window_products
+  FOR EACH ROW
+  EXECUTE FUNCTION public.petroleum_pricing_window_products_sync();
+
+-- When a window is superseded (or reverted), its applicability rows follow.
+CREATE OR REPLACE FUNCTION public.petroleum_pricing_window_products_on_supersession()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.superseded_by_window_id IS DISTINCT FROM OLD.superseded_by_window_id THEN
+    UPDATE public.petroleum_pricing_window_products
+      SET is_current = (NEW.superseded_by_window_id IS NULL)
+      WHERE window_id = NEW.id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS petroleum_pricing_window_products_on_supersession
+  ON public.petroleum_pricing_windows;
+CREATE TRIGGER petroleum_pricing_window_products_on_supersession
+  AFTER UPDATE OF superseded_by_window_id ON public.petroleum_pricing_windows
+  FOR EACH ROW
+  EXECUTE FUNCTION public.petroleum_pricing_window_products_on_supersession();
+
+REVOKE ALL ON FUNCTION public.petroleum_pricing_window_products_sync() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.petroleum_pricing_window_products_on_supersession() FROM PUBLIC, anon, authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 5) Tenant-scoped OMC product mappings
