@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
+import { getSupabaseServiceRoleClient } from "@/lib/supabaseServiceRole"
+import { isFinzaFounderAccess } from "@/lib/founder/isFinzaFounder"
 import { getUserRole } from "@/lib/userRoles"
 import { logAudit } from "@/lib/auditLog"
 import {
@@ -11,13 +13,17 @@ import {
  * Petroleum Tax module availability configuration (Stage 01 foundation).
  *
  * GET  — read the module availability state for one business (any member).
- * PUT  — enable/disable the module for one business (owner or admin only).
+ * PUT  — activate/deactivate the module for one business. Platform
+ *        administrator (Finza founder) only — tenant owners and admins
+ *        cannot activate the module themselves.
  *
- * Tenant isolation: the business row and the caller's role are resolved
- * server-side for every request, so a user can never read or change another
- * business's module configuration. RLS on petroleum_tax_module_settings
- * double-guards the write. Enabling the module does not authorize any
- * petroleum-tax posting.
+ * Tenant isolation: reads resolve the caller's membership server-side for
+ * every request, so a user can never read another business's module state.
+ * Writes are denied to all authenticated/anon users at the database level
+ * (RLS); the only write path is this route, which requires
+ * isFinzaFounderAccess and performs the write with the service-role client
+ * (the same platform-administration pattern as the founder_* tables).
+ * Activating the module does not authorize any petroleum-tax posting.
  */
 
 export async function GET(request: NextRequest) {
@@ -68,6 +74,28 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
+    // Platform-administrator gate (reuses the canonical Finza founder check:
+    // FINZA_FOUNDER_USER_ID env or app_metadata.finza_platform_owner).
+    // Tenant owners/admins are intentionally NOT sufficient here.
+    if (!isFinzaFounderAccess(user)) {
+      return NextResponse.json(
+        {
+          error:
+            "Forbidden: only Finza platform administrators can change the Petroleum Tax module setting",
+          code: "PLATFORM_ADMIN_REQUIRED",
+        },
+        { status: 403 }
+      )
+    }
+
+    const admin = getSupabaseServiceRoleClient()
+    if (!admin) {
+      return NextResponse.json(
+        { error: "Server misconfigured: SUPABASE_SERVICE_ROLE_KEY missing" },
+        { status: 500 }
+      )
+    }
+
     const body = await request.json().catch(() => null)
     if (!body || typeof body.enabled !== "boolean") {
       return NextResponse.json(
@@ -82,7 +110,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: "Missing business_id" }, { status: 400 })
     }
 
-    const { data: business } = await supabase
+    const { data: business } = await admin
       .from("businesses")
       .select("id, industry")
       .eq("id", businessId)
@@ -103,21 +131,9 @@ export async function PUT(request: NextRequest) {
       )
     }
 
-    // Only the owner or an admin of THIS business may change its module state.
-    // A user cannot enable the module for another business: getUserRole returns
-    // null unless the caller owns or belongs to the resolved business.
-    const role = await getUserRole(supabase, user.id, businessId)
-    if (role !== "owner" && role !== "admin") {
-      return NextResponse.json(
-        {
-          error:
-            "Forbidden: only the business owner or an admin can change the Petroleum Tax module setting",
-        },
-        { status: 403 }
-      )
-    }
-
-    const { data: row, error: upsertError } = await supabase
+    // Service-role write: the table denies all authenticated/anon writes via
+    // RLS, so this founder-gated route is the only activation path.
+    const { data: row, error: upsertError } = await admin
       .from(PETROLEUM_TAX_MODULE_SETTINGS_TABLE)
       .upsert(
         { business_id: businessId, enabled, configured_by: user.id },
@@ -127,15 +143,8 @@ export async function PUT(request: NextRequest) {
       .single()
 
     if (upsertError || !row) {
-      // RLS permits writes only for the owner/admin of that business.
-      const upsertErrorMessage = (upsertError as { message?: string } | null)?.message ?? ""
-      const rlsDenied =
-        !row || /row-level security|permission denied/i.test(upsertErrorMessage)
       console.error("PUT /api/service/petroleum-tax/config upsert error:", upsertError)
-      return NextResponse.json(
-        { error: rlsDenied ? "Forbidden" : "Internal error" },
-        { status: rlsDenied ? 403 : 500 }
-      )
+      return NextResponse.json({ error: "Internal error" }, { status: 500 })
     }
 
     await logAudit({
@@ -145,7 +154,7 @@ export async function PUT(request: NextRequest) {
       entityType: "petroleum_tax_module",
       entityId: businessId,
       newValues: { enabled },
-      description: `Petroleum Tax module ${enabled ? "enabled" : "disabled"} for the business`,
+      description: `Petroleum Tax module ${enabled ? "enabled" : "disabled"} for the business (platform administrator)`,
       request,
     })
 
