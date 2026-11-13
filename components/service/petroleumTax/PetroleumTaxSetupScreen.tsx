@@ -1,3 +1,4 @@
+import Link from "next/link"
 import PageHeader from "@/components/ui/PageHeader"
 
 /**
@@ -45,6 +46,12 @@ export default function PetroleumTaxSetupScreen() {
             petroleum tax figures are being calculated. Configuration arrives in a later
             stage of the module rollout.
           </p>
+          <Link
+            href="/service/petroleum-tax/reference"
+            className="mt-4 inline-flex items-center rounded-lg bg-amber-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-amber-700"
+          >
+            View reference data
+          </Link>
         </section>
 
         <section className="rounded-xl border border-gray-200 bg-white p-6 shadow dark:border-gray-700 dark:bg-gray-800">
