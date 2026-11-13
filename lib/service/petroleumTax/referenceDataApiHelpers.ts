@@ -93,3 +93,62 @@ export function petroleumPricingWindowRpcErrorResponse(
   }
   return NextResponse.json({ error: "Internal error" }, { status: 500 })
 }
+
+/**
+ * Maps errors raised by the Stage 03 petroleum tax rule / liability /
+ * business-policy lifecycle RPCs. PETROLEUM_* message prefixes carry the
+ * outcome; constraint violations surface as standard Postgres codes.
+ */
+export function petroleumTaxRuleRpcErrorResponse(
+  error: PostgrestLikeError
+): NextResponse | null {
+  if (!error) return null
+  const prefix = (error.message ?? "").split(":")[0]
+
+  switch (prefix) {
+    case "PETROLEUM_RULE_NOT_FOUND":
+    case "PETROLEUM_CONFIG_NOT_FOUND":
+    case "PETROLEUM_POLICY_NOT_FOUND":
+      return NextResponse.json({ error: error.message, code: "NOT_FOUND" }, { status: 404 })
+    case "PETROLEUM_REFERENCE_INVALID":
+      return NextResponse.json({ error: error.message, code: "INVALID_REFERENCE" }, { status: 400 })
+    case "PETROLEUM_RULE_IMMUTABLE":
+    case "PETROLEUM_RULE_SCOPE_IMMUTABLE":
+    case "PETROLEUM_RULE_STATUS_INVALID":
+      return NextResponse.json({ error: error.message, code: "STATUS_INVALID" }, { status: 409 })
+    case "PETROLEUM_SELF_APPROVAL_NOT_ALLOWED":
+      return NextResponse.json({ error: error.message, code: "SELF_APPROVAL_NOT_ALLOWED" }, { status: 403 })
+    case "PETROLEUM_LEGAL_CONFIRMATION_REQUIRED":
+    case "PETROLEUM_ACCOUNTING_REVIEW_REQUIRED":
+      return NextResponse.json({ error: error.message, code: prefix }, { status: 403 })
+    case "PETROLEUM_ACTOR_FORBIDDEN":
+      return NextResponse.json({ error: error.message, code: "FORBIDDEN" }, { status: 403 })
+    case "PETROLEUM_ACTOR_REQUIRED":
+    case "PETROLEUM_RULE_DATES_INVALID":
+    case "PETROLEUM_RULE_BASIS_INVALID":
+    case "PETROLEUM_OVERRIDE_INVALID":
+    case "PETROLEUM_PARTY_INVALID":
+    case "PETROLEUM_ACCOUNT_INVALID":
+    case "PETROLEUM_BUSINESS_NOT_FOUND":
+      return NextResponse.json({ error: error.message, code: prefix }, { status: 400 })
+    default:
+      break
+  }
+
+  if (error.code === "23505") {
+    return NextResponse.json(
+      { error: "Duplicate identifier within its intended scope", code: "DUPLICATE" },
+      { status: 409 }
+    )
+  }
+  if (error.code === "23P01") {
+    return NextResponse.json(
+      {
+        error: "Conflicting applicable approved rules overlap the same scope",
+        code: "CONFLICTING_RULE",
+      },
+      { status: 409 }
+    )
+  }
+  return NextResponse.json({ error: "Internal error" }, { status: 500 })
+}
