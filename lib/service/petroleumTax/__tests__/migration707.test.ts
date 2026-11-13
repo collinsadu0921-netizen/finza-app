@@ -99,8 +99,11 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
   })
 
   it("supports authorized supersession while retaining historical windows", () => {
+    // The supersession FK is deferred (self-referential forward link inside the
+    // atomic RPC transaction) but still enforced at COMMIT.
+    expect(sql).toMatch(/superseded_by_window_id UUID,/)
     expect(sql).toMatch(
-      /superseded_by_window_id UUID REFERENCES public\.petroleum_pricing_windows\(id\)/
+      /CONSTRAINT petroleum_pricing_windows_superseded_by_fkey\s*\n?\s*FOREIGN KEY \(superseded_by_window_id\)\s*\n?\s*REFERENCES public\.petroleum_pricing_windows\(id\)\s*\n?\s*DEFERRABLE INITIALLY DEFERRED/
     )
     expect(sql).toMatch(/superseded_at TIMESTAMPTZ/)
     // No delete policy or grant anywhere: superseded history is never removed.
@@ -122,6 +125,33 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
     )
   })
 
+  it("defines the atomic pricing-window RPC (single transaction, row lock, restricted execution)", () => {
+    expect(sql).toMatch(/CREATE OR REPLACE FUNCTION public\.create_petroleum_pricing_window\(/)
+    expect(sql).toMatch(
+      /LANGUAGE plpgsql\s*\n?\s*SECURITY DEFINER\s*\n?\s*SET search_path = public, pg_catalog/
+    )
+    // Row locking serializes concurrent supersession attempts.
+    expect(sql).toMatch(/FOR UPDATE/)
+    // Mark-superseded and insert-replacement live in one function body —
+    // one PostgreSQL transaction, no compensating application updates.
+    expect(sql).toMatch(
+      /UPDATE public\.petroleum_pricing_windows w\s*\n?\s*SET superseded_by_window_id/
+    )
+    expect(sql).toMatch(
+      /INSERT INTO public\.petroleum_pricing_windows \(/
+    )
+    // Service-role only: no tenant can execute the RPC.
+    expect(sql).toMatch(
+      /REVOKE ALL ON FUNCTION public\.create_petroleum_pricing_window\([^)]*\) FROM PUBLIC, anon, authenticated/
+    )
+    expect(sql).toMatch(
+      /GRANT EXECUTE ON FUNCTION public\.create_petroleum_pricing_window\([^)]*\) TO service_role/
+    )
+    expect(sql).not.toMatch(
+      /GRANT EXECUTE ON FUNCTION public\.create_petroleum_pricing_window\([^)]*\) TO authenticated/
+    )
+  })
+
   it("requires provenance: products, components and windows reference a recorded source", () => {
     const sourceFks = sql.match(/source_id UUID NOT NULL REFERENCES public\.petroleum_reference_sources\(id\)/g)
     expect(sourceFks).not.toBeNull()
@@ -140,9 +170,10 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
       expect(sql).toMatch(new RegExp(`CREATE POLICY "[^"]+"\\s+ON public\\.${table}\\s+FOR SELECT`, "i"))
     }
     // The only INSERT/UPDATE policies in the migration are the tenant-owned
-    // OMC mapping policies.
-    expect((sql.match(/FOR INSERT/g) ?? []).length).toBe(1)
-    expect((sql.match(/FOR UPDATE/g) ?? []).length).toBe(1)
+    // OMC mapping policies. (FOR UPDATE also appears inside the atomic RPC
+    // as a row lock — policies are counted within CREATE POLICY statements.)
+    expect((sql.match(/CREATE POLICY[^;]*?FOR INSERT/g) ?? []).length).toBe(1)
+    expect((sql.match(/CREATE POLICY[^;]*?FOR UPDATE/g) ?? []).length).toBe(1)
     expect(sql).toMatch(/petroleum_product_omc_mappings[\s\S]*?FOR INSERT/)
     // Shared tables: REVOKE ALL from anon+authenticated, GRANT SELECT only.
     for (const table of SHARED_TABLES) {
@@ -173,7 +204,13 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
   })
 
   it("seeds no reference records (catalogue starts empty; no rates)", () => {
-    expect(sql).not.toMatch(/INSERT\s+INTO\s+public\.petroleum_/i)
+    // Function bodies contain operational DML (the atomic RPC), not seed
+    // data — no INSERT may execute at migration time itself.
+    const sqlWithoutFunctionBodies = sql.replace(
+      /CREATE OR REPLACE FUNCTION[\s\S]*?\$\$[\s\S]*?\$\$;/g,
+      ""
+    )
+    expect(sqlWithoutFunctionBodies).not.toMatch(/INSERT\s+INTO\s+public\.petroleum_/i)
     expect(sql).not.toMatch(/rate_percent|_rate\b|rate\s+NUMERIC/i)
   })
 

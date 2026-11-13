@@ -28,6 +28,11 @@
 --   authenticated/anon — the same deny-all RLS pattern as the founder_* and
 --   petroleum_tax_module_settings tables. Writes go through the founder-gated
 --   service-role API only.
+-- * Pricing-window creation and supersession run inside one atomic
+--   PostgreSQL transaction (create_petroleum_pricing_window, service-role
+--   EXECUTE only): the old window is superseded and its replacement inserted
+--   together or not at all, with row locking to serialize concurrent
+--   supersession attempts. No compensating application-level updates.
 -- * Nothing here calculates taxes, posts journals, or creates invoices,
 --   tax liabilities or rates. No NPA rates are seeded; the catalogue starts
 --   empty and is populated only with verified official references.
@@ -167,13 +172,20 @@ CREATE TABLE IF NOT EXISTS public.petroleum_pricing_windows (
   -- Supersession (authorized replacement of a window by a corrected record).
   -- Set on the OLD record, pointing at its replacement. Superseded windows
   -- are retained (history) but leave the conflict-prevention constraint set.
-  superseded_by_window_id UUID REFERENCES public.petroleum_pricing_windows(id),
+  -- The FK is deferred: within the atomic supersession transaction the old
+  -- window is linked to its replacement before that replacement is inserted;
+  -- the reference is verified at COMMIT (still fully enforced).
+  superseded_by_window_id UUID,
   superseded_at TIMESTAMPTZ,
   source_id UUID NOT NULL REFERENCES public.petroleum_reference_sources(id),
   created_by UUID NOT NULL REFERENCES auth.users(id),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT petroleum_pricing_windows_code_key UNIQUE (window_code),
+  CONSTRAINT petroleum_pricing_windows_superseded_by_fkey
+    FOREIGN KEY (superseded_by_window_id)
+    REFERENCES public.petroleum_pricing_windows(id)
+    DEFERRABLE INITIALLY DEFERRED,
   -- Current GENERAL windows may not overlap each other (same btree_gist
   -- daterange pattern as accounting_periods, 132). The normal 1st-15th /
   -- 16th-month-end split is supported but NOT hardcoded: any official date
@@ -280,6 +292,201 @@ CREATE TRIGGER petroleum_pricing_window_products_on_supersession
 
 REVOKE ALL ON FUNCTION public.petroleum_pricing_window_products_sync() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.petroleum_pricing_window_products_on_supersession() FROM PUBLIC, anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- 4b) Atomic pricing-window creation and supersession RPC
+--
+-- One PostgreSQL transaction: creating the replacement and superseding the
+-- old window succeed or fail together. There is no committed intermediate
+-- state and no compensating application-level updates. The old window row is
+-- locked FOR UPDATE first, so concurrent supersession attempts serialize and
+-- exactly one can win; the loser sees PETROLEUM_WINDOW_ALREADY_SUPERSEDED and
+-- rolls back. All existing CHECK/UNIQUE/EXCLUDE constraints and triggers
+-- apply inside the transaction (never bypassed).
+-- Executable by the service role only (founder-gated API path).
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.create_petroleum_pricing_window(
+  p_window_code TEXT,
+  p_start_date DATE,
+  p_end_date DATE,
+  p_publication_reference TEXT,
+  p_notes TEXT,
+  p_source_id UUID,
+  p_applicability TEXT DEFAULT 'all_products',
+  p_product_ids UUID[] DEFAULT '{}',
+  p_supersedes_window_id UUID DEFAULT NULL,
+  p_performed_by UUID DEFAULT NULL
+)
+RETURNS TABLE (
+  id UUID,
+  window_code TEXT,
+  start_date DATE,
+  end_date DATE,
+  publication_reference TEXT,
+  notes TEXT,
+  applicability TEXT,
+  superseded_by_window_id UUID,
+  superseded_at TIMESTAMPTZ,
+  superseded_old_window_id UUID,
+  source_id UUID,
+  product_ids UUID[]
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+  v_products UUID[];
+  v_old RECORD;
+  v_old_products UUID[];
+  v_new_id UUID := gen_random_uuid();
+  v_new RECORD;
+  v_updated_id UUID;
+  v_found_count INTEGER;
+BEGIN
+  IF p_performed_by IS NULL THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_PERFORMED_BY_REQUIRED: the platform administrator user is required';
+  END IF;
+
+  IF p_start_date IS NULL OR p_end_date IS NULL OR p_end_date < p_start_date THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_DATES_INVALID: end_date must be on or after start_date';
+  END IF;
+
+  IF p_window_code IS NULL OR p_window_code !~ '^[A-Z0-9][A-Z0-9_-]{1,31}$' THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_CODE_INVALID: window_code must be 2-32 uppercase letters, digits, hyphen or underscore';
+  END IF;
+
+  IF COALESCE(length(BTRIM(p_publication_reference)), 0) > 200 THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_TEXT_INVALID: publication_reference must be at most 200 characters';
+  END IF;
+  IF COALESCE(length(BTRIM(p_notes)), 0) > 500 THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_TEXT_INVALID: notes must be at most 500 characters';
+  END IF;
+
+  IF p_applicability NOT IN ('all_products', 'specific_products') THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_SCOPE_INVALID: applicability must be all_products or specific_products';
+  END IF;
+
+  -- Deduplicate product ids and validate the scope/applicability pairing.
+  SELECT COALESCE(ARRAY(SELECT DISTINCT unnest(p_product_ids)), '{}') INTO v_products;
+  IF p_applicability = 'specific_products' AND cardinality(v_products) < 1 THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_PRODUCTS_INVALID: specific_products windows require at least one product_id';
+  END IF;
+  IF p_applicability = 'all_products' AND cardinality(v_products) > 0 THEN
+    RAISE EXCEPTION 'PETROLEUM_WINDOW_PRODUCTS_INVALID: all_products (general) windows must not declare product_ids';
+  END IF;
+
+  -- Provenance first: the source must already be recorded.
+  PERFORM 1 FROM public.petroleum_reference_sources src WHERE src.id = p_source_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'PETROLEUM_SOURCE_NOT_FOUND: source_id does not reference a recorded official source';
+  END IF;
+
+  -- Product applicability must resolve to catalogue products.
+  IF cardinality(v_products) > 0 THEN
+    SELECT count(*) INTO v_found_count
+    FROM public.petroleum_products prod
+    WHERE prod.id = ANY (v_products);
+    IF v_found_count <> cardinality(v_products) THEN
+      RAISE EXCEPTION 'PETROLEUM_PRODUCT_INVALID: one or more product_ids are not in the petroleum catalogue';
+    END IF;
+  END IF;
+
+  IF p_supersedes_window_id IS NOT NULL THEN
+    -- Row lock serializes concurrent supersession attempts on the same window.
+    -- (Column references are alias-qualified: RETURNS TABLE output parameter
+    -- names would otherwise make them ambiguous in plpgsql.)
+    SELECT * INTO v_old
+    FROM public.petroleum_pricing_windows w
+    WHERE w.id = p_supersedes_window_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'PETROLEUM_WINDOW_NOT_FOUND: supersedes_window_id does not reference a recorded pricing window';
+    END IF;
+
+    IF v_old.superseded_by_window_id IS NOT NULL THEN
+      RAISE EXCEPTION 'PETROLEUM_WINDOW_ALREADY_SUPERSEDED: the window being superseded has already been superseded';
+    END IF;
+
+    -- Supersession must resolve a same-scope conflict: the replacement takes
+    -- over the old window's applicability exactly.
+    IF v_old.applicability <> p_applicability THEN
+      RAISE EXCEPTION 'PETROLEUM_SUPERSESSION_SCOPE_INVALID: a superseding window must have the same applicability scope as the window it replaces';
+    END IF;
+
+    IF p_applicability = 'specific_products' THEN
+      SELECT COALESCE(
+        ARRAY(SELECT link.product_id FROM public.petroleum_pricing_window_products link WHERE link.window_id = v_old.id),
+        '{}'
+      ) INTO v_old_products;
+      IF cardinality(v_old_products) <> cardinality(v_products)
+         OR EXISTS (SELECT 1 FROM unnest(v_old_products) AS op(id) WHERE NOT (op.id = ANY (v_products))) THEN
+        RAISE EXCEPTION 'PETROLEUM_SUPERSESSION_SCOPE_INVALID: a superseding specific_products window must cover exactly the products of the window it replaces';
+      END IF;
+    END IF;
+
+    -- Mark the old window superseded. The supersession trigger flips its
+    -- applicability rows to non-current. If anything below fails, this
+    -- UPDATE rolls back with the whole transaction.
+    UPDATE public.petroleum_pricing_windows w
+      SET superseded_by_window_id = v_new_id,
+          superseded_at = NOW()
+      WHERE w.id = v_old.id
+        AND w.superseded_by_window_id IS NULL
+      RETURNING w.id INTO v_updated_id;
+
+    IF v_updated_id IS NULL THEN
+      RAISE EXCEPTION 'PETROLEUM_WINDOW_ALREADY_SUPERSEDED: the window being superseded has already been superseded';
+    END IF;
+  END IF;
+
+  INSERT INTO public.petroleum_pricing_windows (
+    id, window_code, start_date, end_date, publication_reference, notes,
+    applicability, source_id, created_by
+  ) VALUES (
+    v_new_id,
+    p_window_code,
+    p_start_date,
+    p_end_date,
+    NULLIF(BTRIM(COALESCE(p_publication_reference, '')), ''),
+    NULLIF(BTRIM(COALESCE(p_notes, '')), ''),
+    p_applicability,
+    p_source_id,
+    p_performed_by
+  );
+
+  IF cardinality(v_products) > 0 THEN
+    -- The sync trigger normalizes dates and is_current from the new window.
+    INSERT INTO public.petroleum_pricing_window_products (window_id, product_id)
+    SELECT v_new_id, unnest(v_products);
+  END IF;
+
+  SELECT * INTO v_new
+  FROM public.petroleum_pricing_windows w
+  WHERE w.id = v_new_id;
+
+  RETURN QUERY SELECT
+    v_new.id,
+    v_new.window_code,
+    v_new.start_date,
+    v_new.end_date,
+    v_new.publication_reference,
+    v_new.notes,
+    v_new.applicability,
+    v_new.superseded_by_window_id,
+    v_new.superseded_at,
+    p_supersedes_window_id,
+    v_new.source_id,
+    v_products;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_petroleum_pricing_window(TEXT, DATE, DATE, TEXT, TEXT, UUID, TEXT, UUID[], UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_petroleum_pricing_window(TEXT, DATE, DATE, TEXT, TEXT, UUID, TEXT, UUID[], UUID, UUID) TO service_role;
+
+COMMENT ON FUNCTION public.create_petroleum_pricing_window(TEXT, DATE, DATE, TEXT, TEXT, UUID, TEXT, UUID[], UUID, UUID) IS
+  'Atomic NPA pricing-window creation and supersession. One transaction: the old window is marked superseded and the replacement inserted together, or nothing happens. Row-locks the old window so concurrent supersession attempts serialize. Service-role only (founder-gated API). Regulatory references only - no prices, rates or calculations.';
 
 -- ----------------------------------------------------------------------------
 -- 5) Tenant-scoped OMC product mappings
