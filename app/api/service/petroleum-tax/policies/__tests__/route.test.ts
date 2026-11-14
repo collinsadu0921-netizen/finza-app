@@ -45,10 +45,17 @@ type MockOptions = {
   authenticated?: boolean
   moduleSettingsRow?: { enabled: boolean } | null
   policiesData?: Array<Record<string, unknown>>
+  /** Row visible to the caller when the approve route looks up the policy. */
+  policyRow?: Record<string, unknown> | null
 }
 
 function createMockSupabase(opts: MockOptions = {}) {
-  const { authenticated = true, moduleSettingsRow = null, policiesData = [] } = opts
+  const {
+    authenticated = true,
+    moduleSettingsRow = null,
+    policiesData = [],
+    policyRow = { id: POLICY, business_id: BIZ },
+  } = opts
   const from = jest.fn((table: string) => {
     if (table === "petroleum_tax_module_settings") {
       return {
@@ -62,6 +69,7 @@ function createMockSupabase(opts: MockOptions = {}) {
         select: jest.fn().mockReturnThis(),
         eq: jest.fn().mockReturnThis(),
         order: jest.fn().mockResolvedValue({ data: policiesData, error: null }),
+        maybeSingle: jest.fn().mockResolvedValue({ data: policyRow, error: null }),
       }
     }
     return {}
@@ -300,6 +308,40 @@ describe("POST /api/service/petroleum-tax/policies/approve", () => {
     const reviewRes = await POSTApprove(postRequest({ policy_id: POLICY, business_id: BIZ }))
     expect(reviewRes.status).toBe(403)
     expect((await reviewRes.json()).code).toBe("PETROLEUM_ACCOUNTING_REVIEW_REQUIRED")
+  })
+
+  it("derives the business from the policy, never from the body (trust boundary)", async () => {
+    // The policy belongs to BIZ whose module is DISABLED; the body claims a
+    // different, enabled business. The route must evaluate the module gate
+    // against the policy's real business, so approval stays blocked.
+    const supabase = createMockSupabase({
+      moduleSettingsRow: null,
+      policyRow: { id: POLICY, business_id: BIZ },
+    })
+    jest.mocked(createSupabaseServerClient).mockResolvedValue(supabase as never)
+    mockRole("accountant")
+    const res = await POSTApprove(
+      postRequest({ policy_id: POLICY, business_id: OTHER_BIZ })
+    )
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe("MODULE_DISABLED")
+    expect(getSupabaseServiceRoleClient).not.toHaveBeenCalled()
+  })
+
+  it("returns 404 when the policy is not visible to the caller (cross-tenant)", async () => {
+    // RLS hides other businesses' policies: the lookup returns nothing, so a
+    // forged business_id cannot reach the approval RPC at all.
+    const supabase = createMockSupabase({
+      moduleSettingsRow: { enabled: true },
+      policyRow: null,
+    })
+    jest.mocked(createSupabaseServerClient).mockResolvedValue(supabase as never)
+    mockRole("accountant")
+    const res = await POSTApprove(
+      postRequest({ policy_id: POLICY, business_id: BIZ })
+    )
+    expect(res.status).toBe(404)
+    expect(getSupabaseServiceRoleClient).not.toHaveBeenCalled()
   })
 
   it("never touches journals, invoices or the general ledger", async () => {

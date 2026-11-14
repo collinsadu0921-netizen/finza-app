@@ -268,3 +268,68 @@ describe("POST /api/service/petroleum-tax/admin/liability-configs/approve", () =
     )
   })
 })
+
+describe("maker/checker identity trust boundary (forged actor identifiers)", () => {
+  it("ignores client-supplied actor identities when creating rules — the RPC receives the session user only", async () => {
+    const admin = createMockAdmin()
+    adminContext(admin, { id: MAKER })
+    const res = await POSTRule(
+      postRequest({
+        ...validRuleBody,
+        // Forged identities in the body must never reach the database.
+        performed_by: CHECKER,
+        created_by: CHECKER,
+        submitted_by: CHECKER,
+        p_performed_by: CHECKER,
+      })
+    )
+    expect(res.status).toBe(201)
+    const call = (admin.rpc as jest.Mock).mock.calls[0]
+    expect(call[0]).toBe("upsert_petroleum_tax_rule_draft")
+    expect(call[1].p_performed_by).toBe(MAKER) // session-derived, not the forged value
+  })
+
+  it("ignores client-supplied approver identities — the RPC receives the session user only", async () => {
+    const admin = createMockAdmin({ data: [{ id: RULE, status: "approved" }] })
+    adminContext(admin, { id: CHECKER })
+    const res = await POSTRuleApprove(
+      postRequest({
+        rule_id: RULE,
+        // A forged approver identity (pretending to be someone else to slip
+        // past separation of duties) must be ignored.
+        approved_by: MAKER,
+        p_approved_by: MAKER,
+        performed_by: MAKER,
+      })
+    )
+    expect(res.status).toBe(200)
+    const call = (admin.rpc as jest.Mock).mock.calls[0]
+    expect(call[0]).toBe("approve_petroleum_tax_rule")
+    expect(call[1].p_approved_by).toBe(CHECKER) // session-derived
+  })
+
+  it("surfaces the RPC's same-user maker/checker rejection (403)", async () => {
+    // The database RPC — not just the route — rejects an approver equal to
+    // the maker or the submitter (verified live against PostgreSQL).
+    const admin = createMockAdmin({
+      error: { message: "PETROLEUM_SELF_APPROVAL_NOT_ALLOWED: the approver must differ from the maker" },
+    })
+    adminContext(admin, { id: CHECKER })
+    const res = await POSTRuleApprove(postRequest({ rule_id: RULE }))
+    expect(res.status).toBe(403)
+    expect((await res.json()).code).toBe("SELF_APPROVAL_NOT_ALLOWED")
+  })
+
+  it("valid approval by two distinct authorized users passes session identities end-to-end", async () => {
+    const makerAdmin = createMockAdmin()
+    adminContext(makerAdmin, { id: MAKER })
+    await POSTRule(postRequest(validRuleBody))
+    expect((makerAdmin.rpc as jest.Mock).mock.calls[0][1].p_performed_by).toBe(MAKER)
+
+    const checkerAdmin = createMockAdmin({ data: [{ id: RULE, status: "approved" }] })
+    adminContext(checkerAdmin, { id: CHECKER })
+    const res = await POSTRuleApprove(postRequest({ rule_id: RULE }))
+    expect(res.status).toBe(200)
+    expect((checkerAdmin.rpc as jest.Mock).mock.calls[0][1].p_approved_by).toBe(CHECKER)
+  })
+})

@@ -10,8 +10,10 @@ import { petroleumTaxRuleRpcErrorResponse } from "@/lib/service/petroleumTax/ref
  * Approval of a tenant petroleum accounting policy (Stage 03).
  *
  * Requires the business owner or an accountant — and the approver must differ
- * from the policy's maker (enforced at the database level). Policies flagged
- * for principal-versus-agent review require approval by an accountant
+ * from the policy's maker (enforced at the database level). The business
+ * scope is derived from the policy itself via the caller's RLS-scoped session
+ * (never from a client-supplied business_id). Policies flagged for
+ * principal-versus-agent review require approval by an accountant
  * specifically. Optional p_supersedes_policy_id supersedes the prior approved
  * version atomically. No journals or accounting entries are created.
  */
@@ -31,16 +33,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: validated.error }, { status: 400 })
     }
 
-    // Route-level check (the RPC re-validates authoritatively, including the
-    // policy's own business scope).
-    const businessId =
-      typeof (body as Record<string, unknown>)?.business_id === "string"
-        ? ((body as Record<string, unknown>).business_id as string).trim()
-        : ""
-    if (!businessId) {
-      return NextResponse.json({ error: "Missing business_id" }, { status: 400 })
+    // Trust boundary (Stage 03 security fix): the business scope comes from
+    // the policy itself, read through the caller's RLS-scoped session client —
+    // never from a client-supplied business_id. Only members of the policy's
+    // own business can see the row at all; anything else is a 404.
+    const { data: policyRow } = await supabase
+      .from("petroleum_tax_business_policies")
+      .select("id, business_id")
+      .eq("id", validated.value.target_id)
+      .maybeSingle()
+    if (!policyRow) {
+      return NextResponse.json(
+        { error: "Policy not found for this business", code: "NOT_FOUND" },
+        { status: 404 }
+      )
     }
+    const businessId = (policyRow as { business_id: string }).business_id
 
+    // Route-level check (the RPC re-validates authoritatively against the
+    // same business, including the actor role and maker/checker separation).
     const role = await getUserRole(supabase, user.id, businessId)
     if (role !== "owner" && role !== "accountant") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })

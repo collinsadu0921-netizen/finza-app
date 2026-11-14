@@ -1,21 +1,23 @@
 /**
  * Platform-administrator gate for petroleum tax rule maintenance (Stage 03).
  *
- * Reuses the EXISTING platform-administration mechanism: isInternalOpsAdmin
- * (the Finza founder via FINZA_FOUNDER_USER_ID / app_metadata
- * finza_platform_owner, OR the INTERNAL_ANNOUNCEMENT_ADMIN_EMAILS internal
- * operations allowlist). No new administration framework is introduced.
+ * Authorization is petroleum-scoped (Stage 03 security fix): the Finza
+ * founder, or an administrator on PETROLEUM_TAX_ADMIN_EMAILS. The internal
+ * operations allowlist is intentionally NOT consulted — it grants unrelated
+ * internal permissions, and petroleum approvers must hold only the
+ * permissions their responsibility requires. No new administration framework:
+ * this mirrors the existing founder/env-allowlist infrastructure.
  *
- * The multi-administrator set is what enables genuine maker/checker
- * separation: the approval RPCs reject self-approval, so a single-administrator
- * environment leaves approvals blocked by design (reported, not worked around).
+ * The multi-administrator set enables genuine maker/checker separation; the
+ * approval RPCs reject self-approval, so a single-administrator environment
+ * leaves approvals blocked by design (reported, not worked around).
  */
 
 import { NextResponse } from "next/server"
 import type { User } from "@supabase/supabase-js"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { getSupabaseServiceRoleClient } from "@/lib/supabaseServiceRole"
-import { isInternalOpsAdmin } from "@/lib/internalAnnouncementsAdmin"
+import { isPetroleumTaxApprover } from "./petroleumTaxAdmins"
 
 export type PetroleumTaxRuleAdminContext =
   | { ok: true; user: User; admin: NonNullable<ReturnType<typeof getSupabaseServiceRoleClient>> }
@@ -34,12 +36,13 @@ export async function getPetroleumTaxRuleAdminContext(): Promise<PetroleumTaxRul
     }
   }
 
-  if (!isInternalOpsAdmin(user)) {
+  if (!isPetroleumTaxApprover(user)) {
     return {
       ok: false,
       response: NextResponse.json(
         {
-          error: "Forbidden: only Finza platform administrators can maintain petroleum tax rules",
+          error:
+            "Forbidden: only Finza platform administrators authorized for the Petroleum Tax module can maintain petroleum tax rules",
           code: "PLATFORM_ADMIN_REQUIRED",
         },
         { status: 403 }
