@@ -1,0 +1,35 @@
+{
+  "_fixture": "Petroleum OMC ingestion contract v1 — INVALID example: declared_totals.net does not equal gross - discounts - refunds (the ingestion API rejects it with 422 VALIDATION_FAILED and stores no financial lines).",
+  "external_batch_id": "OMC-2026-01-16-001",
+  "external_version": 1,
+  "batch_kind": "daily_sales_summary",
+  "business_date": "2026-01-16",
+  "timezone": "Africa/Accra",
+  "currency_code": "GHS",
+  "outlet_ref": "STATION-01",
+  "record_count": 1,
+  "checksum": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "declared_totals": {
+    "gross": "100.00",
+    "discounts": "10.00",
+    "refunds": "0.00",
+    "net": "999.00",
+    "cash": "999.00",
+    "bank": "0.00",
+    "card": "0.00",
+    "momo": "0.00"
+  },
+  "lines": [
+    {
+      "product_id": "22222222-2222-4222-8222-222222222222",
+      "omc_product_code": "PMS-001",
+      "unit": "litres",
+      "quantity": "100.000000",
+      "gross_sales": "100.00",
+      "discounts": "10.00",
+      "refunds": "0.00",
+      "net_sales": "90.00",
+      "transaction_classification": "sale"
+    }
+  ]
+}

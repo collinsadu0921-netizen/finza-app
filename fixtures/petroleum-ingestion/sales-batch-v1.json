@@ -1,0 +1,50 @@
+{
+  "_fixture": "Petroleum OMC ingestion contract v1 — VALID daily sales batch. Product ids are fixture placeholders: replace with the business's catalogue products and OMC mappings.",
+  "external_batch_id": "OMC-2026-01-15-001",
+  "external_version": 1,
+  "batch_kind": "daily_sales_summary",
+  "business_date": "2026-01-15",
+  "timezone": "Africa/Accra",
+  "currency_code": "GHS",
+  "outlet_ref": "STATION-01",
+  "npa_pricing_window_id": null,
+  "source_reference": "POS export 2026-01-15 23:59",
+  "record_count": 2,
+  "checksum": "9f2c1d7a4b3e5c6f8a0b1c2d3e4f5a6b",
+  "declared_totals": {
+    "gross": "2000.00",
+    "discounts": "50.00",
+    "refunds": "0.00",
+    "net": "1950.00",
+    "cash": "1000.00",
+    "bank": "500.00",
+    "card": "300.00",
+    "momo": "150.00"
+  },
+  "lines": [
+    {
+      "product_id": "22222222-2222-4222-8222-222222222222",
+      "omc_product_code": "PMS-001",
+      "unit": "litres",
+      "quantity": "1000.000000",
+      "gross_sales": "1200.00",
+      "discounts": "50.00",
+      "refunds": "0.00",
+      "net_sales": "1150.00",
+      "transaction_classification": "sale",
+      "component_amounts": [{ "component_code": "SPT", "amount": "180.00" }]
+    },
+    {
+      "product_id": "33333333-3333-4333-8333-333333333333",
+      "omc_product_code": "AGO-002",
+      "unit": "litres",
+      "quantity": "500.000000",
+      "gross_sales": "800.00",
+      "discounts": "0.00",
+      "refunds": "0.00",
+      "net_sales": "800.00",
+      "transaction_classification": "sale"
+    }
+  ],
+  "correction_of_batch_id": null
+}
