@@ -65,7 +65,7 @@ describe("validateIngestionPayload", () => {
       expect(result.value.declared.net).toBe("1950.00")
       expect(result.value.lines[0].quantity).toBe("1000.000000")
       expect(result.value.lines[0].net_sales).toBe("1150.00")
-      expect(result.value.checksum).toBe("9f2c1d7a4b3e5c6f8a0b1c2d3e4f5a6b")
+      expect(result.value.checksum).toBe("c39030c92f1ff774cbaeda186ab27859e7f12a400c2261769a577786a2187a1a")
       expect(result.value.batch_kind).toBe("daily_sales_summary")
     }
   })

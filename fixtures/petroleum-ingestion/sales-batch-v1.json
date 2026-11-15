@@ -10,7 +10,7 @@
   "npa_pricing_window_id": null,
   "source_reference": "POS export 2026-01-15 23:59",
   "record_count": 2,
-  "checksum": "9f2c1d7a4b3e5c6f8a0b1c2d3e4f5a6b",
+  "checksum": "c39030c92f1ff774cbaeda186ab27859e7f12a400c2261769a577786a2187a1a",
   "declared_totals": {
     "gross": "2000.00",
     "discounts": "50.00",

@@ -72,6 +72,23 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
     )
   })
 
+  it("verifies payload integrity with a server-computed canonical digest (Stage 05 correction)", () => {
+    expect(sql).toMatch(/payload_digest TEXT NOT NULL/)
+    expect(sql).toMatch(/payload_digest ~ '\^\[0-9a-f\]\{64\}\$'/)
+    expect(sql).toMatch(/p_payload_digest TEXT DEFAULT NULL/)
+    // Duplicate detection compares the server-computed digest, not the
+    // sender-supplied checksum.
+    expect(sql).toMatch(/v_existing\.payload_digest = p_payload_digest/)
+    expect(sql).not.toMatch(/v_existing\.checksum = p_checksum/)
+  })
+
+  it("accepts legitimately superseded windows for historical business dates (Stage 05 correction)", () => {
+    // The window validation no longer requires the window to be current.
+    expect(sql).not.toMatch(/w\.superseded_by_window_id IS NULL/)
+    expect(sql).toMatch(/p_business_date BETWEEN w\.start_date AND w\.end_date/)
+    expect(sql).toMatch(/Historical accuracy/)
+  })
+
   it("enables RLS with tenant-scoped reads and zero tenant writes", () => {
     for (const table of [
       "petroleum_omc_integrations",

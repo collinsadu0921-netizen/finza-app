@@ -126,6 +126,9 @@ export type PetroleumTaxRuleInput = {
   basis_unit: PetroleumMeasurementUnit | null
   rate_percent: string | null
   fixed_amount: string | null
+  percentage_base: "gross_sales" | "net_sales" | null
+  rounding_scale: number
+  rounding_method: "half_up"
   currency_code: string
   effective_start_date: string
   effective_end_date: string
@@ -163,6 +166,7 @@ export function validatePetroleumTaxRuleInput(raw: unknown): ValidationResult<Pe
   let basisUnit: PetroleumMeasurementUnit | null = null
   let ratePercent: string | null = null
   let fixedAmount: string | null = null
+  let percentageBase: "gross_sales" | "net_sales" | null = null
 
   if (basis === "per_unit_fixed") {
     const unit = typeof raw.basis_unit === "string" ? raw.basis_unit.trim().toLowerCase() : ""
@@ -179,6 +183,9 @@ export function validatePetroleumTaxRuleInput(raw: unknown): ValidationResult<Pe
     if (raw.rate_percent != null) {
       return { ok: false, error: "per_unit_fixed rules must not set rate_percent" }
     }
+    if (raw.percentage_base != null) {
+      return { ok: false, error: "per_unit_fixed rules must not set percentage_base" }
+    }
   } else {
     const rate = validateDecimal(raw.rate_percent, "rate_percent", {
       required: true,
@@ -193,6 +200,28 @@ export function validatePetroleumTaxRuleInput(raw: unknown): ValidationResult<Pe
     if (raw.fixed_amount != null) {
       return { ok: false, error: "percentage rules must not set fixed_amount" }
     }
+    // The percentage basis is explicit approved configuration — never assumed.
+    const base = typeof raw.percentage_base === "string" ? raw.percentage_base : ""
+    if (base !== "gross_sales" && base !== "net_sales") {
+      return {
+        ok: false,
+        error: "percentage rules require an explicit percentage_base (gross_sales or net_sales)",
+      }
+    }
+    percentageBase = base
+  }
+
+  // Approved rounding configuration (only half_up is supported).
+  const roundingScaleRaw = raw.rounding_scale == null ? 2 : Number(raw.rounding_scale)
+  if (!Number.isInteger(roundingScaleRaw) || roundingScaleRaw < 0 || roundingScaleRaw > 6) {
+    return { ok: false, error: "rounding_scale must be an integer between 0 and 6" }
+  }
+  const roundingMethodRaw =
+    typeof raw.rounding_method === "string" && raw.rounding_method.trim() !== ""
+      ? raw.rounding_method.trim()
+      : "half_up"
+  if (roundingMethodRaw !== "half_up") {
+    return { ok: false, error: "rounding_method must be half_up (the only supported method)" }
   }
 
   const currency =
@@ -233,6 +262,9 @@ export function validatePetroleumTaxRuleInput(raw: unknown): ValidationResult<Pe
       basis_unit: basisUnit,
       rate_percent: ratePercent,
       fixed_amount: fixedAmount,
+      percentage_base: percentageBase,
+      rounding_scale: roundingScaleRaw,
+      rounding_method: "half_up",
       currency_code: currency,
       effective_start_date: dates.value.start_date,
       effective_end_date: dates.value.end_date,

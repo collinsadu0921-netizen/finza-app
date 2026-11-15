@@ -57,6 +57,14 @@ CREATE TABLE IF NOT EXISTS public.petroleum_tax_rules (
     CHECK (rate_percent IS NULL OR (rate_percent > 0 AND rate_percent <= 100)),
   fixed_amount NUMERIC(18,6)
     CHECK (fixed_amount IS NULL OR fixed_amount >= 0),
+  -- Explicit, approved percentage basis (Stage 05 never invents one).
+  percentage_base TEXT
+    CHECK (percentage_base IS NULL OR percentage_base IN ('gross_sales', 'net_sales')),
+  -- Approved rounding configuration applied by calculations.
+  rounding_scale SMALLINT NOT NULL DEFAULT 2
+    CHECK (rounding_scale BETWEEN 0 AND 6),
+  rounding_method TEXT NOT NULL DEFAULT 'half_up'
+    CHECK (rounding_method IN ('half_up')),
   currency_code TEXT NOT NULL DEFAULT 'GHS'
     CHECK (currency_code ~ '^[A-Z]{3}$'),
   effective_start_date DATE NOT NULL,
@@ -92,11 +100,13 @@ CREATE TABLE IF NOT EXISTS public.petroleum_tax_rules (
     (calculation_basis = 'per_unit_fixed'
        AND basis_unit IS NOT NULL
        AND fixed_amount IS NOT NULL
-       AND rate_percent IS NULL)
+       AND rate_percent IS NULL
+       AND percentage_base IS NULL)
     OR (calculation_basis = 'percentage'
        AND basis_unit IS NULL
        AND rate_percent IS NOT NULL
-       AND fixed_amount IS NULL)
+       AND fixed_amount IS NULL
+       AND percentage_base IS NOT NULL)
   ),
   CONSTRAINT petroleum_tax_rules_override_pairing_check CHECK (
     (override_of_rule_id IS NULL AND override_kind IS NULL)
@@ -360,6 +370,9 @@ CREATE OR REPLACE FUNCTION public.upsert_petroleum_tax_rule_draft(
   p_basis_unit TEXT DEFAULT NULL,
   p_rate_percent NUMERIC DEFAULT NULL,
   p_fixed_amount NUMERIC DEFAULT NULL,
+  p_percentage_base TEXT DEFAULT NULL,
+  p_rounding_scale SMALLINT DEFAULT 2,
+  p_rounding_method TEXT DEFAULT 'half_up',
   p_currency_code TEXT DEFAULT 'GHS',
   p_effective_start_date DATE DEFAULT NULL,
   p_effective_end_date DATE DEFAULT NULL,
@@ -374,6 +387,7 @@ RETURNS TABLE (
   id UUID, component_id UUID, product_id UUID, source_id UUID,
   pricing_window_id UUID, version INTEGER, calculation_basis TEXT,
   basis_unit TEXT, rate_percent NUMERIC, fixed_amount NUMERIC,
+  percentage_base TEXT, rounding_scale SMALLINT, rounding_method TEXT,
   currency_code TEXT, effective_start_date DATE, effective_end_date DATE,
   override_of_rule_id UUID, override_kind TEXT,
   legal_confirmation_required BOOLEAN, accounting_review_required BOOLEAN,
@@ -402,13 +416,23 @@ BEGIN
   END IF;
 
   IF p_calculation_basis = 'per_unit_fixed' THEN
-    IF p_basis_unit NOT IN ('litres', 'kilograms') OR p_fixed_amount IS NULL OR p_fixed_amount < 0 OR p_rate_percent IS NOT NULL THEN
-      RAISE EXCEPTION 'PETROLEUM_RULE_BASIS_INVALID: per_unit_fixed requires basis_unit (litres|kilograms) and a non-negative fixed_amount, and no rate_percent';
+    IF p_basis_unit NOT IN ('litres', 'kilograms') OR p_fixed_amount IS NULL OR p_fixed_amount < 0 OR p_rate_percent IS NOT NULL OR p_percentage_base IS NOT NULL THEN
+      RAISE EXCEPTION 'PETROLEUM_RULE_BASIS_INVALID: per_unit_fixed requires basis_unit (litres|kilograms) and a non-negative fixed_amount, and no rate_percent or percentage_base';
     END IF;
   ELSE
     IF p_basis_unit IS NOT NULL OR p_rate_percent IS NULL OR p_rate_percent <= 0 OR p_rate_percent > 100 OR p_fixed_amount IS NOT NULL THEN
       RAISE EXCEPTION 'PETROLEUM_RULE_BASIS_INVALID: percentage requires rate_percent (0 < rate <= 100), no basis_unit and no fixed_amount';
     END IF;
+    IF p_percentage_base IS NULL OR p_percentage_base NOT IN ('gross_sales', 'net_sales') THEN
+      RAISE EXCEPTION 'PETROLEUM_RULE_BASIS_INVALID: percentage rules require an explicit percentage_base (gross_sales|net_sales); no basis is ever assumed';
+    END IF;
+  END IF;
+
+  IF p_rounding_scale IS NULL OR p_rounding_scale NOT BETWEEN 0 AND 6 THEN
+    RAISE EXCEPTION 'PETROLEUM_RULE_ROUNDING_INVALID: rounding_scale must be between 0 and 6';
+  END IF;
+  IF p_rounding_method IS DISTINCT FROM 'half_up' THEN
+    RAISE EXCEPTION 'PETROLEUM_RULE_ROUNDING_INVALID: rounding_method must be half_up (the only supported method)';
   END IF;
 
   IF p_override_of_rule_id IS NOT NULL THEN
@@ -457,12 +481,15 @@ BEGIN
 
     INSERT INTO public.petroleum_tax_rules (
       component_id, product_id, source_id, pricing_window_id, version,
-      calculation_basis, basis_unit, rate_percent, fixed_amount, currency_code,
-      effective_start_date, effective_end_date, override_of_rule_id, override_kind,
+      calculation_basis, basis_unit, rate_percent, fixed_amount, percentage_base,
+      rounding_scale, rounding_method,
+      currency_code, effective_start_date, effective_end_date, override_of_rule_id, override_kind,
       legal_confirmation_required, accounting_review_required, created_by
     ) VALUES (
       p_component_id, p_product_id, p_source_id, p_pricing_window_id, v_version,
-      p_calculation_basis, p_basis_unit, p_rate_percent, p_fixed_amount, COALESCE(NULLIF(UPPER(BTRIM(p_currency_code)), ''), 'GHS'),
+      p_calculation_basis, p_basis_unit, p_rate_percent, p_fixed_amount, p_percentage_base,
+      p_rounding_scale, p_rounding_method,
+      COALESCE(NULLIF(UPPER(BTRIM(p_currency_code)), ''), 'GHS'),
       p_effective_start_date, p_effective_end_date, p_override_of_rule_id, p_override_kind,
       p_legal_confirmation_required, p_accounting_review_required, p_performed_by
     );
@@ -488,6 +515,9 @@ BEGIN
           basis_unit = p_basis_unit,
           rate_percent = p_rate_percent,
           fixed_amount = p_fixed_amount,
+          percentage_base = p_percentage_base,
+          rounding_scale = p_rounding_scale,
+          rounding_method = p_rounding_method,
           currency_code = COALESCE(NULLIF(UPPER(BTRIM(p_currency_code)), ''), 'GHS'),
           effective_start_date = p_effective_start_date,
           effective_end_date = p_effective_end_date,
@@ -515,6 +545,7 @@ BEGIN
   RETURN QUERY SELECT
     r.id, r.component_id, r.product_id, r.source_id, r.pricing_window_id,
     r.version, r.calculation_basis, r.basis_unit, r.rate_percent, r.fixed_amount,
+    r.percentage_base, r.rounding_scale, r.rounding_method,
     r.currency_code, r.effective_start_date, r.effective_end_date,
     r.override_of_rule_id, r.override_kind,
     r.legal_confirmation_required, r.accounting_review_required,
@@ -1074,14 +1105,14 @@ $$;
 -- 9) Function privileges: service role only
 -- ----------------------------------------------------------------------------
 REVOKE ALL ON FUNCTION public.petroleum_policy_actor_role(UUID, UUID) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_rule_draft(UUID, UUID, UUID, UUID, UUID, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, DATE, DATE, UUID, TEXT, BOOLEAN, BOOLEAN, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_rule_draft(UUID, UUID, UUID, UUID, UUID, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, SMALLINT, TEXT, TEXT, DATE, DATE, UUID, TEXT, BOOLEAN, BOOLEAN, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_tax_rule(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_liability_config(UUID, UUID, UUID, UUID, DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_tax_liability_config(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_business_policy(UUID, UUID, UUID, UUID, UUID, TEXT, UUID, TEXT, TEXT, UUID, TEXT, DATE, DATE, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_tax_business_policy(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
 
-GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_rule_draft(UUID, UUID, UUID, UUID, UUID, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, DATE, DATE, UUID, TEXT, BOOLEAN, BOOLEAN, BOOLEAN, UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_rule_draft(UUID, UUID, UUID, UUID, UUID, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, SMALLINT, TEXT, TEXT, DATE, DATE, UUID, TEXT, BOOLEAN, BOOLEAN, BOOLEAN, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.approve_petroleum_tax_rule(UUID, UUID, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_liability_config(UUID, UUID, UUID, UUID, DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.approve_petroleum_tax_liability_config(UUID, UUID, UUID) TO service_role;

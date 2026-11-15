@@ -95,8 +95,12 @@ CREATE TABLE IF NOT EXISTS public.petroleum_sales_batches (
   source_reference TEXT
     CHECK (source_reference IS NULL OR length(BTRIM(source_reference)) BETWEEN 1 AND 200),
   record_count INTEGER NOT NULL CHECK (record_count >= 0),
+  -- Declared source checksum (audit) and the independently computed canonical
+  -- payload digest (integrity + idempotency content comparison).
   checksum TEXT NOT NULL
     CHECK (checksum ~ '^[0-9a-f]{16,64}$'),
+  payload_digest TEXT NOT NULL
+    CHECK (payload_digest ~ '^[0-9a-f]{64}$'),
   declared_gross NUMERIC(18,2) NOT NULL,
   declared_discounts NUMERIC(18,2) NOT NULL,
   declared_refunds NUMERIC(18,2) NOT NULL,
@@ -257,6 +261,7 @@ CREATE OR REPLACE FUNCTION public.ingest_petroleum_sales_batch(
   p_source_reference TEXT DEFAULT NULL,
   p_record_count INTEGER DEFAULT NULL,
   p_checksum TEXT DEFAULT NULL,
+  p_payload_digest TEXT DEFAULT NULL,
   p_declared_gross NUMERIC DEFAULT NULL,
   p_declared_discounts NUMERIC DEFAULT NULL,
   p_declared_refunds NUMERIC DEFAULT NULL,
@@ -359,6 +364,9 @@ BEGIN
   IF p_checksum IS NULL OR p_checksum !~ '^[0-9a-f]{16,64}$' THEN
     RAISE EXCEPTION 'PETROLEUM_BATCH_INVALID: checksum must be 16-64 lowercase hex characters';
   END IF;
+  IF p_payload_digest IS NULL OR p_payload_digest !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'PETROLEUM_BATCH_INVALID: the server-computed payload digest is required';
+  END IF;
   IF p_record_count IS NULL OR p_record_count < 0 THEN
     RAISE EXCEPTION 'PETROLEUM_BATCH_INVALID: record_count must be >= 0';
   END IF;
@@ -383,13 +391,16 @@ BEGIN
   END IF;
 
   IF p_npa_pricing_window_id IS NOT NULL THEN
+    -- Historical accuracy: a window that covered the business date remains
+    -- valid for late submissions even after it has been superseded (the
+    -- supersession chain documents the correction). Calculation-time
+    -- resolution prefers current windows but accepts historical ones.
     IF NOT EXISTS (
       SELECT 1 FROM public.petroleum_pricing_windows w
       WHERE w.id = p_npa_pricing_window_id
-        AND w.superseded_by_window_id IS NULL
         AND p_business_date BETWEEN w.start_date AND w.end_date
     ) THEN
-      RAISE EXCEPTION 'PETROLEUM_WINDOW_INVALID: pricing window does not exist, is superseded, or does not cover the business date';
+      RAISE EXCEPTION 'PETROLEUM_WINDOW_INVALID: pricing window does not exist or does not cover the business date';
     END IF;
   END IF;
 
@@ -414,7 +425,7 @@ BEGIN
     AND b.external_version = p_external_version;
 
   IF v_existing.id IS NOT NULL THEN
-    IF v_existing.checksum = p_checksum THEN
+    IF v_existing.payload_digest = p_payload_digest THEN
       RETURN QUERY SELECT v_existing.id, v_existing.business_id, v_existing.source_system,
         v_existing.external_batch_id, v_existing.external_version, v_existing.status,
         TRUE, v_existing.record_count, v_existing.declared_net, v_existing.received_at;
@@ -546,6 +557,7 @@ BEGIN
       business_id, integration_id, source_system, external_batch_id, external_version,
       batch_kind, business_date, timezone, currency_code, outlet_ref,
       npa_pricing_window_id, source_reference, record_count, checksum,
+      payload_digest,
       declared_gross, declared_discounts, declared_refunds, declared_net,
       declared_cash, declared_bank, declared_card, declared_momo,
       correction_of_batch_id
@@ -557,6 +569,7 @@ BEGIN
       p_npa_pricing_window_id,
       NULLIF(BTRIM(COALESCE(p_source_reference, '')), ''),
       p_record_count, p_checksum,
+      p_payload_digest,
       p_declared_gross, p_declared_discounts, p_declared_refunds, p_declared_net,
       p_declared_cash, p_declared_bank, p_declared_card, p_declared_momo,
       p_correction_of_batch_id
@@ -572,7 +585,7 @@ BEGIN
       AND b.external_batch_id = BTRIM(p_external_batch_id)
       AND b.external_version = p_external_version;
 
-    IF v_existing.id IS NOT NULL AND v_existing.checksum = p_checksum THEN
+    IF v_existing.id IS NOT NULL AND v_existing.payload_digest = p_payload_digest THEN
       RETURN QUERY SELECT v_existing.id, v_existing.business_id, v_existing.source_system,
         v_existing.external_batch_id, v_existing.external_version, v_existing.status,
         TRUE, v_existing.record_count, v_existing.declared_net, v_existing.received_at;
@@ -632,16 +645,16 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.ingest_petroleum_sales_batch(
-  UUID, TEXT, INTEGER, TEXT, DATE, TEXT, TEXT, TEXT, UUID, TEXT, INTEGER, TEXT,
+  UUID, TEXT, INTEGER, TEXT, DATE, TEXT, TEXT, TEXT, UUID, TEXT, INTEGER, TEXT, TEXT,
   NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.ingest_petroleum_sales_batch(
-  UUID, TEXT, INTEGER, TEXT, DATE, TEXT, TEXT, TEXT, UUID, TEXT, INTEGER, TEXT,
+  UUID, TEXT, INTEGER, TEXT, DATE, TEXT, TEXT, TEXT, UUID, TEXT, INTEGER, TEXT, TEXT,
   NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID
 ) TO service_role;
 
 COMMENT ON FUNCTION public.ingest_petroleum_sales_batch(
-  UUID, TEXT, INTEGER, TEXT, DATE, TEXT, TEXT, TEXT, UUID, TEXT, INTEGER, TEXT,
+  UUID, TEXT, INTEGER, TEXT, DATE, TEXT, TEXT, TEXT, UUID, TEXT, INTEGER, TEXT, TEXT,
   NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID
 ) IS
-  'Atomic, idempotent OMC sales-batch ingestion. Derives the business from the credential, validates mappings/units/totals, stores header + lines + optional correction supersession in ONE transaction. Ingestion only - no tax calculation, liability or journal posting. Service-role only.';
+  'Atomic, idempotent OMC sales-batch ingestion. Derives the business from the credential, validates mappings/units/totals, stores header + lines + optional correction supersession in ONE transaction. Duplicate detection compares the server-computed canonical payload digest. Historical windows remain valid for late submissions. Ingestion only - no tax calculation, liability or journal posting. Service-role only.';

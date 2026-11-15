@@ -16,6 +16,8 @@ jest.mock("@/lib/supabaseServiceRole", () => ({
 }))
 
 import { getSupabaseServiceRoleClient } from "@/lib/supabaseServiceRole"
+import { computeBatchPayloadDigest } from "@/lib/service/petroleumTax/canonicalDigest"
+import { validateIngestionPayload } from "@/lib/service/petroleumTax/ingestionValidation"
 
 const INTEGRATION_ID = "77777777-7777-4777-8777-777777777777"
 const BUSINESS_A = "bbbbbbb0-0000-4000-8000-0000000000b1"
@@ -23,14 +25,14 @@ const BUSINESS_B = "bbbbbbb0-0000-4000-8000-0000000000b2"
 const PRODUCT = "22222222-2222-4222-8222-222222222222"
 const SECRET = "fptk_test-secret"
 
-const validBody = {
+const rawBody = {
   external_batch_id: "OMC-001",
   external_version: 1,
   business_date: "2026-01-15",
   timezone: "Africa/Accra",
   currency_code: "GHS",
   record_count: 1,
-  checksum: "9f2c1d7a4b3e5c6f8a0b1c2d3e4f5a6b",
+  checksum: "0".repeat(64),
   declared_totals: {
     gross: "100.00",
     discounts: "0.00",
@@ -55,6 +57,16 @@ const validBody = {
     },
   ],
 }
+
+function withDigest<T extends Record<string, unknown>>(body: T): T {
+  const validated = validateIngestionPayload(body)
+  if (!validated.ok) throw new Error("test fixture is structurally invalid")
+  return { ...body, checksum: computeBatchPayloadDigest(validated.value) }
+}
+
+// The canonical digest covers the normalized payload; the declared checksum
+// must equal it (Stage 05 correction of Stage 04).
+const validBody = withDigest(rawBody)
 
 type MockConfig = {
   integration?: {
@@ -230,6 +242,22 @@ describe("POST ingestion — validation and atomicity", () => {
     expect(params.p_declared_net).toBe("100.00")
     expect(params.p_lines[0].quantity).toBe("10.000000")
     expect(params.p_lines[0].net_sales).toBe("100.00")
+    // Integrity: the server-computed digest is what the RPC stores/compares.
+    expect(params.p_payload_digest).toBe(validBody.checksum)
+    expect(params.p_payload_digest).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it("rejects a sender checksum that does not match the canonical payload digest", async () => {
+    const admin = mockAdmin()
+    const res = await POST(
+      postRequest({ ...rawBody, checksum: "9f2c1d7a4b3e5c6f8a0b1c2d3e4f5a6b" })
+    )
+    expect(res.status).toBe(422)
+    expect((await res.json()).code).toBe("CHECKSUM_MISMATCH")
+    expect(admin.rpc).not.toHaveBeenCalled()
+    expect(admin.rejectionInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ business_id: BUSINESS_A })
+    )
   })
 
   it("maps RPC validation failures to 422 and conflicts to 409 (with rejection audit)", async () => {

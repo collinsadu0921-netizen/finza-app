@@ -9,6 +9,7 @@ import {
   INGESTION_MAX_REQUEST_BYTES,
 } from "@/lib/service/petroleumTax/ingestionValidation"
 import { ingestionErrorResponse } from "@/lib/service/petroleumTax/ingestionApiHelpers"
+import { computeBatchPayloadDigest } from "@/lib/service/petroleumTax/canonicalDigest"
 
 export const dynamic = "force-dynamic"
 
@@ -121,6 +122,38 @@ export async function POST(request: NextRequest) {
 
     const input = validated.value
 
+    // Integrity: the sender-declared checksum must equal the digest Finza
+    // computes independently from the canonical payload. Duplicate detection
+    // and conflict detection compare this computed digest — never a
+    // sender-supplied value.
+    const payloadDigest = computeBatchPayloadDigest(input)
+    if (input.checksum !== payloadDigest) {
+      await recordRejection(admin, {
+        integration,
+        externalBatchId: input.external_batch_id,
+        externalVersion: input.external_version,
+        businessDate: input.business_date,
+        checksum: input.checksum,
+        errors: [
+          {
+            code: "CHECKSUM_MISMATCH",
+            message:
+              "Declared checksum does not match the canonical payload digest computed by Finza",
+          },
+        ],
+      })
+      return NextResponse.json(
+        errorBody("CHECKSUM_MISMATCH", "Declared checksum does not match the canonical payload digest", [
+          {
+            code: "CHECKSUM_MISMATCH",
+            message:
+              "Declared checksum does not match the canonical payload digest computed by Finza",
+          },
+        ]),
+        { status: 422 }
+      )
+    }
+
     const { data, error } = await admin.rpc("ingest_petroleum_sales_batch", {
       p_integration_id: integration.id,
       p_external_batch_id: input.external_batch_id,
@@ -134,6 +167,7 @@ export async function POST(request: NextRequest) {
       p_source_reference: input.source_reference,
       p_record_count: input.record_count,
       p_checksum: input.checksum,
+      p_payload_digest: payloadDigest,
       p_declared_gross: input.declared.gross,
       p_declared_discounts: input.declared.discounts,
       p_declared_refunds: input.declared.refunds,

@@ -32,3 +32,72 @@ export function addDecimalStrings(values: string[], decimals: number): string {
   const total = values.reduce((acc, value) => acc + scale(value, decimals), BigInt(0))
   return unscale(total, decimals)
 }
+
+/** Normalizes a decimal string to exactly `decimals` decimal places. */
+export function normalizeDecimal(value: string, decimals: number): string {
+  return unscale(scale(value, decimals), decimals)
+}
+
+function pow10(exponent: number): bigint {
+  let result = BigInt(1)
+  for (let i = 0; i < exponent; i += 1) result *= BigInt(10)
+  return result
+}
+
+/**
+ * Rounds a scaled BigInt to `targetScale` using HALF-UP (the only supported
+ * rounding method). Works for negative values (refund amounts) symmetrically.
+ */
+function roundHalfUp(value: bigint, fromScale: number, targetScale: number): bigint {
+  if (targetScale >= fromScale) return value * pow10(targetScale - fromScale)
+  const divisor = pow10(fromScale - targetScale)
+  const negative = value < BigInt(0)
+  const magnitude = negative ? -value : value
+  const rounded = (magnitude + divisor / BigInt(2)) / divisor
+  return negative ? -rounded : rounded
+}
+
+/**
+ * Exact decimal multiplication: a × b with the result rounded HALF-UP to
+ * `resultScale`. Never uses floating point.
+ */
+export function multiplyDecimals(
+  a: string,
+  aScale: number,
+  b: string,
+  bScale: number,
+  resultScale: number
+): string {
+  const product = scale(a, aScale) * scale(b, bScale)
+  const rounded = roundHalfUp(product, aScale + bScale, resultScale)
+  return unscale(rounded, resultScale)
+}
+
+/**
+ * Exact percentage of an amount: amount × ratePercent / 100, rounded HALF-UP
+ * to `resultScale`. The basis is always supplied by approved configuration.
+ */
+export function percentageOfAmount(
+  amount: string,
+  amountScale: number,
+  ratePercent: string,
+  rateScale: number,
+  resultScale: number
+): string {
+  // amount × rate / 100 = (amount × rate) scaled by (amountScale+rateScale+2)
+  const product = scale(amount, amountScale) * scale(ratePercent, rateScale)
+  const rounded = roundHalfUp(product, amountScale + rateScale + 2, resultScale)
+  return unscale(rounded, resultScale)
+}
+
+/** Exact comparison of two decimal strings at a common scale. */
+export function compareDecimalStrings(a: string, b: string, decimals: number): number {
+  const sa = scale(a, decimals)
+  const sb = scale(b, decimals)
+  return sa === sb ? 0 : sa > sb ? 1 : -1
+}
+
+/** Exact subtraction at `decimals` places. */
+export function subtractDecimalStrings(a: string, b: string, decimals: number): string {
+  return unscale(scale(a, decimals) - scale(b, decimals), decimals)
+}

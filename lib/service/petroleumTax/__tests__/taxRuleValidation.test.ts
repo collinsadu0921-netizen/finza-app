@@ -46,20 +46,53 @@ describe("validatePetroleumTaxRuleInput", () => {
     }
   })
 
-  it("accepts a valid percentage rule with no unit or amount", () => {
+  it("accepts a valid percentage rule with an explicit percentage base", () => {
     const result = validatePetroleumTaxRuleInput({
       ...validFixedRule,
       calculation_basis: "percentage",
       rate_percent: "2.5",
+      percentage_base: "net_sales",
       basis_unit: undefined,
       fixed_amount: undefined,
     })
     expect(result.ok).toBe(true)
     if (result.ok) {
       expect(result.value.rate_percent).toBe("2.5")
+      expect(result.value.percentage_base).toBe("net_sales")
       expect(result.value.basis_unit).toBeNull()
       expect(result.value.fixed_amount).toBeNull()
+      expect(result.value.rounding_scale).toBe(2)
+      expect(result.value.rounding_method).toBe("half_up")
     }
+  })
+
+  it("requires an explicit percentage_base — no basis is ever assumed", () => {
+    const withoutBase = validatePetroleumTaxRuleInput({
+      ...validFixedRule,
+      calculation_basis: "percentage",
+      rate_percent: "2.5",
+      basis_unit: undefined,
+      fixed_amount: undefined,
+    })
+    expect(withoutBase.ok).toBe(false)
+    expect(
+      validatePetroleumTaxRuleInput({
+        ...validFixedRule,
+        calculation_basis: "percentage",
+        rate_percent: "2.5",
+        percentage_base: "turnover",
+        basis_unit: undefined,
+        fixed_amount: undefined,
+      }).ok
+    ).toBe(false)
+  })
+
+  it("validates rounding configuration (only half_up is supported)", () => {
+    expect(validatePetroleumTaxRuleInput({ ...validFixedRule, rounding_scale: 2 }).ok).toBe(true)
+    expect(validatePetroleumTaxRuleInput({ ...validFixedRule, rounding_scale: 9 }).ok).toBe(false)
+    expect(
+      validatePetroleumTaxRuleInput({ ...validFixedRule, rounding_method: "bankers" }).ok
+    ).toBe(false)
   })
 
   it("rejects mixed or incomplete basis pairings", () => {
