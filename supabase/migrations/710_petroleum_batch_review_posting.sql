@@ -533,7 +533,10 @@ BEGIN
   IF v_review.accounting_treatment NOT IN ('no_entry_required', 'supplier_borne') THEN
     -- The hardened post_journal_entry authorizes against auth.uid(); the
     -- server-verified poster becomes the current actor for this transaction.
+    -- The service-role context is also required by the petroleum revenue
+    -- branch, so the shared ledger RPC cannot be used to bypass this workflow.
     PERFORM set_config('request.jwt.claim.sub', p_posted_by::text, true);
+    PERFORM set_config('request.jwt.claim.role', 'service_role', true);
     v_journal_id := public.post_journal_entry(
       v_review.business_id,
       v_posting_date,
@@ -585,18 +588,19 @@ GRANT EXECUTE ON FUNCTION public.reject_petroleum_batch_review(UUID, UUID, TEXT)
 GRANT EXECUTE ON FUNCTION public.invalidate_petroleum_batch_review(UUID, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.post_petroleum_batch_review(UUID, UUID, TEXT) TO service_role;
 
-
 -- ----------------------------------------------------------------------------
--- Revenue-guard extension in the AUTHORITATIVE post_journal_entry (598 lineage).
--- The hardened body (direct-write authorization, JWT/subscription/tier/
--- permission checks) is preserved verbatim with ONE petroleum branch added.
--- Never copy an older ledger body.
+-- Revenue-guard extension in the AUTHORITATIVE post_journal_entry (627 lineage).
+-- The latest hardened body from origin/main migration 627 is preserved
+-- verbatim (search_path, direct-write authorization, actor-identity checks,
+-- tenant line-account isolation, balance/period/revenue guards) with exactly
+-- ONE petroleum branch added to the revenue allowlist. Never copy an older
+-- ledger body.
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.post_journal_entry(p_business_id uuid, p_date date, p_description text, p_reference_type text, p_reference_id uuid, p_lines jsonb, p_is_adjustment boolean DEFAULT false, p_adjustment_reason text DEFAULT NULL::text, p_adjustment_ref text DEFAULT NULL::text, p_created_by uuid DEFAULT NULL::uuid, p_entry_type text DEFAULT NULL::text, p_backfill_reason text DEFAULT NULL::text, p_backfill_actor text DEFAULT NULL::text, p_posted_by_accountant_id uuid DEFAULT NULL::uuid, p_posting_source text DEFAULT NULL::text, p_is_revenue_correction boolean DEFAULT false, p_reverses_entry_id uuid DEFAULT NULL::uuid)
  RETURNS uuid
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public'
+ SET search_path TO 'public', 'pg_catalog'
 AS $function$
 DECLARE
   journal_id UUID;
@@ -615,11 +619,50 @@ DECLARE
   v_period_id UUID;
   v_accounting_start_date DATE;
 BEGIN
-  IF auth.uid() IS NOT NULL
-     AND COALESCE(auth.role(), '') <> 'service_role'
+  -- Direct (non-trigger, non-service-role) calls must be authenticated and
+  -- authorized. A NULL auth.uid() no longer skips this check, so anonymous
+  -- callers are rejected even from a privileged database session.
+  IF COALESCE(auth.role(), '') <> 'service_role'
      AND pg_trigger_depth() = 0 THEN
-    PERFORM public.finza_assert_direct_journal_write_authorized(p_business_id);
+    -- A direct database session with no application JWT is a trusted
+    -- migration/job context (the same trust boundary used by the table guard).
+    IF COALESCE(auth.role(), '') = ''
+       AND auth.uid() IS NULL
+       AND session_user IN ('postgres', 'supabase_admin') THEN
+      NULL;
+    ELSE
+      PERFORM public.finza_assert_direct_journal_write_authorized(p_business_id);
+
+      -- Direct callers cannot spoof the actor identity. Internal service-role
+      -- and trigger-driven callers are not subject to these parameter checks.
+      IF p_created_by IS NOT NULL AND p_created_by <> auth.uid() THEN
+        RAISE EXCEPTION 'LEDGER_POSTING_ACTOR_FORBIDDEN: p_created_by must match the authenticated user for direct posting'
+          USING ERRCODE = '42501';
+      END IF;
+      IF p_posted_by_accountant_id IS NOT NULL
+         AND p_posted_by_accountant_id <> auth.uid() THEN
+        RAISE EXCEPTION 'LEDGER_POSTING_ACTOR_FORBIDDEN: p_posted_by_accountant_id must match the authenticated user for direct posting'
+          USING ERRCODE = '42501';
+      END IF;
+    END IF;
   END IF;
+
+  -- Tenant isolation: every line account must belong to the posting business.
+  FOR line IN SELECT * FROM jsonb_array_elements(p_lines)
+  LOOP
+    account_id := NULLIF(line->>'account_id', '')::UUID;
+    IF account_id IS NULL OR NOT EXISTS (
+      SELECT 1
+      FROM public.accounts a
+      WHERE a.id = account_id
+        AND a.business_id = p_business_id
+        AND a.deleted_at IS NULL
+    ) THEN
+      RAISE EXCEPTION 'LEDGER_POSTING_ACCOUNT_INVALID: account % does not belong to business %',
+        account_id, p_business_id
+        USING ERRCODE = '42501';
+    END IF;
+  END LOOP;
 
   IF p_posting_source IS NULL THEN
     RAISE EXCEPTION 'posting_source is required and must be explicitly set to ''system'' or ''accountant''';
@@ -733,7 +776,13 @@ BEGIN
         RAISE EXCEPTION 'Revenue journal lines for sale must reference an existing sale for this business. Sale not found: %', p_reference_id;
       END IF;
     ELSIF p_reference_type IN ('petroleum_batch', 'petroleum_batch_reversal') THEN
-      -- Petroleum batches post revenue only through the approved review workflow for a batch of this business.
+      -- Petroleum batches post revenue only through the internal, service-role
+      -- controlled review workflow. Direct authenticated/accountant ledger
+      -- callers cannot label entries as petroleum postings, even when an
+      -- approved review exists.
+      IF COALESCE(auth.role(), '') <> 'service_role' THEN
+        RAISE EXCEPTION 'Revenue journal lines for petroleum batches are allowed only for the internal service-role posting workflow.';
+      END IF;
       IF p_posting_source <> 'system' THEN
         RAISE EXCEPTION 'Revenue journal lines for petroleum batches are allowed only for automated system postings (posting_source = system).';
       END IF;
@@ -742,6 +791,18 @@ BEGIN
         WHERE b.id = p_reference_id AND b.business_id = p_business_id
       ) THEN
         RAISE EXCEPTION 'Revenue journal lines for petroleum batches must reference an existing petroleum batch for this business: %', p_reference_id;
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM public.petroleum_batch_reviews r
+        WHERE r.batch_id = p_reference_id
+          AND r.business_id = p_business_id
+          AND r.status = 'approved'
+          AND r.review_kind = CASE
+            WHEN p_reference_type = 'petroleum_batch_reversal' THEN 'reversal'
+            ELSE 'original'
+          END
+      ) THEN
+        RAISE EXCEPTION 'Revenue journal lines for petroleum batches require an approved petroleum batch review for this batch: %', p_reference_id;
       END IF;
     ELSE
       RAISE EXCEPTION 'Revenue journal lines are only allowed for invoice issuance (reference_type = invoice), credit notes (reference_type = credit_note), reversals (reference_type = reversal), retail POS (reference_type = sale), or explicitly flagged revenue corrections (reference_type = adjustment/reconciliation, is_revenue_correction = true).';
@@ -853,5 +914,5 @@ BEGIN
 
   RETURN journal_id;
 END;
-$function$
-;
+$function$;
+

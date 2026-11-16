@@ -340,10 +340,19 @@ describe("migration 710 guards", () => {
     expect(sql).toMatch(/petroleum_batch_reversal/)
     expect(sql).toMatch(/FROM public\.petroleum_sales_batches b/)
     expect(sql).toMatch(/p_posting_source <> 'system'/)
-    // The redefinition must be the AUTHORITATIVE hardened lineage (598), not
-    // the older 418 body: direct-write authorization must be preserved.
+    // The redefinition must be the AUTHORITATIVE hardened lineage (627 on
+    // origin/main), not the older 418/598 bodies: direct-write authorization,
+    // tenant line-account isolation and actor-identity checks must survive.
     expect(sql).toMatch(/finza_assert_direct_journal_write_authorized/)
+    expect(sql).toMatch(/LEDGER_POSTING_ACCOUNT_INVALID/)
+    expect(sql).toMatch(/LEDGER_POSTING_ACTOR_FORBIDDEN/)
+    expect(sql).toMatch(/SET search_path TO 'public', 'pg_catalog'/)
+    // Petroleum revenue is reachable only through the internal service-role
+    // posting workflow and an approved review.
+    expect(sql).toMatch(/internal service-role posting workflow/)
+    expect(sql).toMatch(/FROM public\.petroleum_batch_reviews r/)
     expect(sql).toMatch(/request\.jwt\.claim\.sub/)
+    expect(sql).toMatch(/request\.jwt\.claim\.role', 'service_role'/)
   })
 
   it("grants RPC execution to the service role only", () => {
