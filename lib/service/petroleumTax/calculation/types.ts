@@ -72,6 +72,13 @@ export type PolicyView = {
   supplier_cost_treatment: string | null
   recoverable_classification: string | null
   revenue_cost_treatment: string | null
+  source_sale_recorded: boolean
+  revenue_treatment: string
+  sales_amount_basis: string
+  revenue_account_id: string | null
+  adjustment_debit_account_id: string | null
+  source_journal_reference: string | null
+  purchase_evidence_reference: string | null
 }
 
 export type ComponentCatalogueView = {
@@ -167,6 +174,13 @@ export type CalculatedComponent = {
     recoverable_classification: string | null
     revenue_cost_treatment: string | null
     remitting_arrangement: string | null
+    source_sale_recorded: boolean
+    revenue_treatment: string
+    sales_amount_basis: string
+    revenue_account_id: string | null
+    adjustment_debit_account_id: string | null
+    source_journal_reference: string | null
+    purchase_evidence_reference: string | null
   } | null
   status: CalculationStatus
   issues: string[]
@@ -189,14 +203,31 @@ export type JournalPreviewLine = {
   component_code: string | null
 }
 
+export type JournalPreviewKind =
+  | "complete_sale"
+  | "adjustment"
+  | "no_entry_required"
+  | "incomplete"
+
 export type JournalPreview = {
-  status: "ready" | "incomplete" | "no_liability"
+  status: "ready" | "adjustment" | "no_entry_required" | "incomplete"
+  preview_kind: JournalPreviewKind
   balanced: boolean
+  /** Previews are never postable in this stage. */
+  postable: false
   lines: JournalPreviewLine[]
   debit_total: string
   credit_total: string
   missing: string[]
   treatments: Array<{ component_code: string; treatment: string; description: string }>
+  /** The approved accounting basis the preview was built from. */
+  basis: {
+    source_sale_recorded: boolean | null
+    revenue_treatment: string | null
+    sales_amount_basis: string | null
+    source_journal_reference: string | null
+  }
+  notes: string[]
 }
 
 export type BatchCalculation = {

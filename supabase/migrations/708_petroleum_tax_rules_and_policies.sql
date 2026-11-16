@@ -229,6 +229,21 @@ CREATE TABLE IF NOT EXISTS public.petroleum_tax_business_policies (
   revenue_cost_treatment TEXT
     CHECK (revenue_cost_treatment IS NULL OR revenue_cost_treatment IN
       ('revenue', 'cost', 'not_applicable')),
+  -- Accounting-basis controls (Stage 05 fix): whether the source sale is
+  -- already recorded in Finza, the matching revenue treatment, how the source
+  -- amounts are stated, and the mappings each arrangement requires. Nothing
+  -- here is assumed — every choice comes from the approved tenant policy.
+  source_sale_recorded BOOLEAN NOT NULL DEFAULT FALSE,
+  revenue_treatment TEXT NOT NULL DEFAULT 'full_sale'
+    CHECK (revenue_treatment IN ('full_sale', 'adjustment_only')),
+  sales_amount_basis TEXT NOT NULL DEFAULT 'tax_inclusive'
+    CHECK (sales_amount_basis IN ('tax_inclusive', 'tax_exclusive')),
+  revenue_account_id UUID REFERENCES public.accounts(id),
+  adjustment_debit_account_id UUID REFERENCES public.accounts(id),
+  source_journal_reference TEXT
+    CHECK (source_journal_reference IS NULL OR length(BTRIM(source_journal_reference)) BETWEEN 1 AND 200),
+  purchase_evidence_reference TEXT
+    CHECK (purchase_evidence_reference IS NULL OR length(BTRIM(purchase_evidence_reference)) BETWEEN 1 AND 200),
   -- Principal-versus-agent / supplier-dealer contract configurations always
   -- require accountant approval before use.
   principal_agent_review_required BOOLEAN NOT NULL DEFAULT TRUE,
@@ -249,6 +264,19 @@ CREATE TABLE IF NOT EXISTS public.petroleum_tax_business_policies (
   superseded_at TIMESTAMPTZ,
   CONSTRAINT petroleum_tax_business_policies_scope_version_key
     UNIQUE (business_id, component_id, product_id, version),
+  -- A recorded source sale must use adjustment-only treatment, and an
+  -- unrecorded sale must use full-sale treatment: mixing them would duplicate
+  -- revenue or cash recognition.
+  CONSTRAINT petroleum_tax_business_policies_sale_basis_check CHECK (
+    (source_sale_recorded = FALSE AND revenue_treatment = 'full_sale')
+    OR (source_sale_recorded = TRUE AND revenue_treatment = 'adjustment_only')
+  ),
+  -- A recorded sale must name its source journal/transaction reference so the
+  -- preview can prove the sale exists and avoid duplicate recognition.
+  CONSTRAINT petroleum_tax_business_policies_recorded_reference_check CHECK (
+    source_sale_recorded = FALSE
+    OR (source_journal_reference IS NOT NULL AND length(BTRIM(source_journal_reference)) > 0)
+  ),
   CONSTRAINT petroleum_tax_business_policies_no_conflict
     EXCLUDE USING GIST (
       business_id WITH =,
@@ -878,6 +906,13 @@ CREATE OR REPLACE FUNCTION public.upsert_petroleum_tax_business_policy(
   p_recoverable_classification TEXT DEFAULT NULL,
   p_clearing_account_id UUID DEFAULT NULL,
   p_revenue_cost_treatment TEXT DEFAULT NULL,
+  p_source_sale_recorded BOOLEAN DEFAULT FALSE,
+  p_revenue_treatment TEXT DEFAULT 'full_sale',
+  p_sales_amount_basis TEXT DEFAULT 'tax_inclusive',
+  p_revenue_account_id UUID DEFAULT NULL,
+  p_adjustment_debit_account_id UUID DEFAULT NULL,
+  p_source_journal_reference TEXT DEFAULT NULL,
+  p_purchase_evidence_reference TEXT DEFAULT NULL,
   p_effective_start_date DATE DEFAULT NULL,
   p_effective_end_date DATE DEFAULT NULL,
   p_performed_by UUID DEFAULT NULL
@@ -886,7 +921,10 @@ RETURNS TABLE (
   id UUID, business_id UUID, component_id UUID, product_id UUID,
   version INTEGER, status TEXT, created_by UUID,
   liability_config_id UUID, remitting_arrangement TEXT,
-  liability_account_id UUID, clearing_account_id UUID
+  liability_account_id UUID, clearing_account_id UUID,
+  source_sale_recorded BOOLEAN, revenue_treatment TEXT, sales_amount_basis TEXT,
+  revenue_account_id UUID, adjustment_debit_account_id UUID,
+  source_journal_reference TEXT, purchase_evidence_reference TEXT
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -927,6 +965,32 @@ BEGIN
     RAISE EXCEPTION 'PETROLEUM_PARTY_INVALID: revenue_cost_treatment is not supported';
   END IF;
 
+  -- Accounting-basis controls: recorded sales require adjustment-only
+  -- treatment plus a source journal reference; unrecorded sales require the
+  -- full-sale treatment. Mixing them would duplicate revenue or cash.
+  IF p_source_sale_recorded IS NULL THEN
+    p_source_sale_recorded := FALSE;
+  END IF;
+  IF p_revenue_treatment IS NULL OR p_revenue_treatment NOT IN ('full_sale', 'adjustment_only') THEN
+    RAISE EXCEPTION 'PETROLEUM_POLICY_BASIS_INVALID: revenue_treatment must be full_sale or adjustment_only';
+  END IF;
+  IF (p_source_sale_recorded AND p_revenue_treatment <> 'adjustment_only')
+     OR (NOT p_source_sale_recorded AND p_revenue_treatment <> 'full_sale') THEN
+    RAISE EXCEPTION 'PETROLEUM_POLICY_BASIS_INVALID: a recorded source sale requires adjustment_only; an unrecorded sale requires full_sale';
+  END IF;
+  IF p_sales_amount_basis IS NULL OR p_sales_amount_basis NOT IN ('tax_inclusive', 'tax_exclusive') THEN
+    RAISE EXCEPTION 'PETROLEUM_POLICY_BASIS_INVALID: sales_amount_basis must be tax_inclusive or tax_exclusive';
+  END IF;
+  IF p_source_sale_recorded AND (p_source_journal_reference IS NULL OR length(BTRIM(p_source_journal_reference)) = 0) THEN
+    RAISE EXCEPTION 'PETROLEUM_POLICY_BASIS_INVALID: a recorded source sale requires a source_journal_reference to prevent duplicate recognition';
+  END IF;
+  IF p_source_journal_reference IS NOT NULL AND length(BTRIM(p_source_journal_reference)) > 200 THEN
+    RAISE EXCEPTION 'PETROLEUM_POLICY_BASIS_INVALID: source_journal_reference must be at most 200 characters';
+  END IF;
+  IF p_purchase_evidence_reference IS NOT NULL AND length(BTRIM(p_purchase_evidence_reference)) > 200 THEN
+    RAISE EXCEPTION 'PETROLEUM_POLICY_BASIS_INVALID: purchase_evidence_reference must be at most 200 characters';
+  END IF;
+
   IF NOT EXISTS (SELECT 1 FROM public.petroleum_price_components c WHERE c.id = p_component_id) THEN
     RAISE EXCEPTION 'PETROLEUM_REFERENCE_INVALID: component_id is not in the catalogue';
   END IF;
@@ -962,6 +1026,22 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'PETROLEUM_ACCOUNT_INVALID: clearing_account_id is not an active account in this business chart of accounts';
   END IF;
+  IF p_revenue_account_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.accounts a
+    WHERE a.id = p_revenue_account_id
+      AND a.business_id = p_business_id
+      AND a.deleted_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'PETROLEUM_ACCOUNT_INVALID: revenue_account_id is not an active account in this business chart of accounts';
+  END IF;
+  IF p_adjustment_debit_account_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.accounts a
+    WHERE a.id = p_adjustment_debit_account_id
+      AND a.business_id = p_business_id
+      AND a.deleted_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'PETROLEUM_ACCOUNT_INVALID: adjustment_debit_account_id is not an active account in this business chart of accounts';
+  END IF;
 
   IF p_policy_id IS NULL THEN
     SELECT COALESCE(MAX(po.version), 0) + 1 INTO v_version
@@ -974,11 +1054,18 @@ BEGIN
       business_id, component_id, product_id, liability_config_id,
       remitting_arrangement, liability_account_id, supplier_cost_treatment,
       recoverable_classification, clearing_account_id, revenue_cost_treatment,
+      source_sale_recorded, revenue_treatment, sales_amount_basis,
+      revenue_account_id, adjustment_debit_account_id,
+      source_journal_reference, purchase_evidence_reference,
       version, effective_start_date, effective_end_date, created_by
     ) VALUES (
       p_business_id, p_component_id, p_product_id, p_liability_config_id,
       p_remitting_arrangement, p_liability_account_id, p_supplier_cost_treatment,
       p_recoverable_classification, p_clearing_account_id, p_revenue_cost_treatment,
+      p_source_sale_recorded, p_revenue_treatment, p_sales_amount_basis,
+      p_revenue_account_id, p_adjustment_debit_account_id,
+      NULLIF(BTRIM(COALESCE(p_source_journal_reference, '')), ''),
+      NULLIF(BTRIM(COALESCE(p_purchase_evidence_reference, '')), ''),
       v_version, p_effective_start_date, p_effective_end_date, p_performed_by
     );
   ELSE
@@ -1002,6 +1089,13 @@ BEGIN
           recoverable_classification = p_recoverable_classification,
           clearing_account_id = p_clearing_account_id,
           revenue_cost_treatment = p_revenue_cost_treatment,
+          source_sale_recorded = p_source_sale_recorded,
+          revenue_treatment = p_revenue_treatment,
+          sales_amount_basis = p_sales_amount_basis,
+          revenue_account_id = p_revenue_account_id,
+          adjustment_debit_account_id = p_adjustment_debit_account_id,
+          source_journal_reference = NULLIF(BTRIM(COALESCE(p_source_journal_reference, '')), ''),
+          purchase_evidence_reference = NULLIF(BTRIM(COALESCE(p_purchase_evidence_reference, '')), ''),
           effective_start_date = p_effective_start_date,
           effective_end_date = p_effective_end_date
       WHERE po.id = p_policy_id;
@@ -1011,7 +1105,10 @@ BEGIN
     po.id, po.business_id, po.component_id, po.product_id,
     po.version, po.status, po.created_by,
     po.liability_config_id, po.remitting_arrangement,
-    po.liability_account_id, po.clearing_account_id
+    po.liability_account_id, po.clearing_account_id,
+    po.source_sale_recorded, po.revenue_treatment, po.sales_amount_basis,
+    po.revenue_account_id, po.adjustment_debit_account_id,
+    po.source_journal_reference, po.purchase_evidence_reference
   FROM public.petroleum_tax_business_policies po
   WHERE po.id = COALESCE(p_policy_id, (SELECT curr.id FROM public.petroleum_tax_business_policies curr
       WHERE curr.business_id = p_business_id
@@ -1109,12 +1206,12 @@ REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_rule_draft(UUID, UUID, UUID, 
 REVOKE ALL ON FUNCTION public.approve_petroleum_tax_rule(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_liability_config(UUID, UUID, UUID, UUID, DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_tax_liability_config(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_business_policy(UUID, UUID, UUID, UUID, UUID, TEXT, UUID, TEXT, TEXT, UUID, TEXT, DATE, DATE, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.upsert_petroleum_tax_business_policy(UUID, UUID, UUID, UUID, UUID, TEXT, UUID, TEXT, TEXT, UUID, TEXT, BOOLEAN, TEXT, TEXT, UUID, UUID, TEXT, TEXT, DATE, DATE, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_tax_business_policy(UUID, UUID, UUID) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_rule_draft(UUID, UUID, UUID, UUID, UUID, TEXT, TEXT, NUMERIC, NUMERIC, TEXT, SMALLINT, TEXT, TEXT, DATE, DATE, UUID, TEXT, BOOLEAN, BOOLEAN, BOOLEAN, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.approve_petroleum_tax_rule(UUID, UUID, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_liability_config(UUID, UUID, UUID, UUID, DATE, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BOOLEAN, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.approve_petroleum_tax_liability_config(UUID, UUID, UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_business_policy(UUID, UUID, UUID, UUID, UUID, TEXT, UUID, TEXT, TEXT, UUID, TEXT, DATE, DATE, UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.upsert_petroleum_tax_business_policy(UUID, UUID, UUID, UUID, UUID, TEXT, UUID, TEXT, TEXT, UUID, TEXT, BOOLEAN, TEXT, TEXT, UUID, UUID, TEXT, TEXT, DATE, DATE, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.approve_petroleum_tax_business_policy(UUID, UUID, UUID) TO service_role;

@@ -410,6 +410,13 @@ export type PetroleumBusinessPolicyInput = {
     | null
   clearing_account_id: string | null
   revenue_cost_treatment: "revenue" | "cost" | "not_applicable" | null
+  source_sale_recorded: boolean
+  revenue_treatment: "full_sale" | "adjustment_only"
+  sales_amount_basis: "tax_inclusive" | "tax_exclusive"
+  revenue_account_id: string | null
+  adjustment_debit_account_id: string | null
+  source_journal_reference: string | null
+  purchase_evidence_reference: string | null
   effective_start_date: string
   effective_end_date: string
 }
@@ -467,6 +474,71 @@ export function validatePetroleumBusinessPolicyInput(
   const revenueCost = optionalEnum(raw.revenue_cost_treatment, "revenue_cost_treatment", REVENUE_COST_TREATMENTS)
   if (!revenueCost.ok) return revenueCost
 
+  // Accounting-basis controls (Stage 05 fix). Recorded source sales require
+  // adjustment-only treatment plus a source journal reference; unrecorded
+  // sales require full-sale treatment. Mixing them would duplicate revenue or
+  // cash recognition.
+  if (raw.source_sale_recorded != null && typeof raw.source_sale_recorded !== "boolean") {
+    return { ok: false, error: "source_sale_recorded must be a boolean" }
+  }
+  const sourceSaleRecorded =
+    raw.source_sale_recorded == null ? false : (raw.source_sale_recorded as boolean)
+
+  const revenueTreatment =
+    typeof raw.revenue_treatment === "string" && raw.revenue_treatment !== ""
+      ? raw.revenue_treatment
+      : "full_sale"
+  if (revenueTreatment !== "full_sale" && revenueTreatment !== "adjustment_only") {
+    return { ok: false, error: "revenue_treatment must be full_sale or adjustment_only" }
+  }
+  if (sourceSaleRecorded !== (revenueTreatment === "adjustment_only")) {
+    return {
+      ok: false,
+      error:
+        "a recorded source sale requires adjustment_only; an unrecorded sale requires full_sale",
+    }
+  }
+
+  const salesAmountBasis =
+    typeof raw.sales_amount_basis === "string" && raw.sales_amount_basis !== ""
+      ? raw.sales_amount_basis
+      : "tax_inclusive"
+  if (salesAmountBasis !== "tax_inclusive" && salesAmountBasis !== "tax_exclusive") {
+    return { ok: false, error: "sales_amount_basis must be tax_inclusive or tax_exclusive" }
+  }
+
+  const revenueAccount = validateOptionalUuid(raw.revenue_account_id, "revenue_account_id")
+  if (!revenueAccount.ok) return revenueAccount
+  const adjustmentAccount = validateOptionalUuid(
+    raw.adjustment_debit_account_id,
+    "adjustment_debit_account_id"
+  )
+  if (!adjustmentAccount.ok) return adjustmentAccount
+
+  const sourceJournal =
+    typeof raw.source_journal_reference === "string" && raw.source_journal_reference.trim() !== ""
+      ? raw.source_journal_reference.trim()
+      : null
+  if (sourceJournal != null && sourceJournal.length > 200) {
+    return { ok: false, error: "source_journal_reference must be at most 200 characters" }
+  }
+  if (sourceSaleRecorded && sourceJournal == null) {
+    return {
+      ok: false,
+      error:
+        "a recorded source sale requires a source_journal_reference to prevent duplicate recognition",
+    }
+  }
+
+  const purchaseEvidence =
+    typeof raw.purchase_evidence_reference === "string" &&
+    raw.purchase_evidence_reference.trim() !== ""
+      ? raw.purchase_evidence_reference.trim()
+      : null
+  if (purchaseEvidence != null && purchaseEvidence.length > 200) {
+    return { ok: false, error: "purchase_evidence_reference must be at most 200 characters" }
+  }
+
   return {
     ok: true,
     value: {
@@ -481,6 +553,13 @@ export function validatePetroleumBusinessPolicyInput(
       recoverable_classification: recoverable.value,
       clearing_account_id: clearingAccount.value,
       revenue_cost_treatment: revenueCost.value,
+      source_sale_recorded: sourceSaleRecorded,
+      revenue_treatment: revenueTreatment as "full_sale" | "adjustment_only",
+      sales_amount_basis: salesAmountBasis as "tax_inclusive" | "tax_exclusive",
+      revenue_account_id: revenueAccount.value,
+      adjustment_debit_account_id: adjustmentAccount.value,
+      source_journal_reference: sourceJournal,
+      purchase_evidence_reference: purchaseEvidence,
       effective_start_date: dates.value.start_date,
       effective_end_date: dates.value.end_date,
     },

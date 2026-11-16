@@ -279,25 +279,29 @@ export default function PetroleumTaxCalculationsScreen({
             <section className="rounded-xl border border-gray-200 bg-white p-6 shadow dark:border-gray-700 dark:bg-gray-800">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-gray-900 dark:text-white">
-                  Accounting preview (not posted)
+                  Accounting preview (not posted, not postable)
                 </h2>
                 <div className="flex items-center gap-2">
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
                       calculation.journal_preview.status === "ready"
                         ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-                        : calculation.journal_preview.status === "no_liability"
-                          ? "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300"
-                          : "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
+                        : calculation.journal_preview.status === "adjustment"
+                          ? "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
+                          : calculation.journal_preview.status === "no_entry_required"
+                            ? "bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300"
+                            : "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
                     }`}
                   >
                     {calculation.journal_preview.status === "ready"
-                      ? "Complete preview"
-                      : calculation.journal_preview.status === "no_liability"
-                        ? "No OMC liability arising"
-                        : "Incomplete — details required"}
+                      ? "Complete sale preview"
+                      : calculation.journal_preview.status === "adjustment"
+                        ? "Adjustment-only preview"
+                        : calculation.journal_preview.status === "no_entry_required"
+                          ? "No entry required"
+                          : "Incomplete — details required"}
                   </span>
-                  {calculation.journal_preview.status !== "no_liability" && (
+                  {calculation.journal_preview.status !== "no_entry_required" && (
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
                         calculation.journal_preview.balanced
@@ -310,6 +314,29 @@ export default function PetroleumTaxCalculationsScreen({
                   )}
                 </div>
               </div>
+
+              <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                Approved accounting basis:{" "}
+                {calculation.journal_preview.basis.source_sale_recorded == null
+                  ? "no approved policy determines the basis"
+                  : calculation.journal_preview.basis.source_sale_recorded
+                    ? `source sale already recorded (${calculation.journal_preview.basis.source_journal_reference ?? "reference missing"})`
+                    : "source sale not yet recorded"}
+                {calculation.journal_preview.basis.sales_amount_basis
+                  ? ` · ${calculation.journal_preview.basis.sales_amount_basis.replace("_", "-")} sales basis`
+                  : ""}
+                {calculation.journal_preview.basis.revenue_treatment
+                  ? ` · ${calculation.journal_preview.basis.revenue_treatment.replace("_", " ")}`
+                  : ""}
+              </p>
+
+              {calculation.journal_preview.notes.length > 0 && (
+                <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-gray-600 dark:text-gray-400">
+                  {calculation.journal_preview.notes.map((note, index) => (
+                    <li key={index}>{note}</li>
+                  ))}
+                </ul>
+              )}
 
               {calculation.journal_preview.lines.length > 0 && (
                 <div className="mt-3 overflow-x-auto">

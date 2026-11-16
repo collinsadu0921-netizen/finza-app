@@ -33,7 +33,11 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
       "petroleum_tax_liability_configs",
       "petroleum_tax_business_policies",
     ])
-    expect(sql).not.toMatch(/CREATE TABLE[^;]*(journal|invoice|liabilit|cit|vat|wht)_/i)
+    // No journal/invoice/ledger tables (the exact list above already proves
+    // no extra accounting tables exist; the liability CONFIG table is allowed).
+    for (const table of createdTables) {
+      expect(table).not.toMatch(/journal|invoice|ledger/i)
+    }
   })
 
   it("stores rates and amounts as NUMERIC only — no floats", () => {
@@ -147,6 +151,26 @@ describe(`Migration ${MIGRATION_FILE}`, () => {
   it("validates GL mappings against the tenant's own chart of accounts inside the RPC", () => {
     expect(sql).toMatch(/PETROLEUM_ACCOUNT_INVALID/)
     expect(sql).toMatch(/a\.business_id = p_business_id/)
+  })
+
+  it("supports configurable accounting arrangements on tenant policies (Stage 05 fix)", () => {
+    expect(sql).toMatch(/source_sale_recorded BOOLEAN NOT NULL DEFAULT FALSE/)
+    expect(sql).toMatch(
+      /revenue_treatment TEXT NOT NULL DEFAULT 'full_sale'\s*\n?\s*CHECK \(revenue_treatment IN \('full_sale', 'adjustment_only'\)\)/
+    )
+    expect(sql).toMatch(
+      /sales_amount_basis TEXT NOT NULL DEFAULT 'tax_inclusive'\s*\n?\s*CHECK \(sales_amount_basis IN \('tax_inclusive', 'tax_exclusive'\)\)/
+    )
+    expect(sql).toMatch(/revenue_account_id UUID REFERENCES public\.accounts\(id\)/)
+    expect(sql).toMatch(/adjustment_debit_account_id UUID REFERENCES public\.accounts\(id\)/)
+    expect(sql).toMatch(/source_journal_reference TEXT/)
+    expect(sql).toMatch(/purchase_evidence_reference TEXT/)
+    // Recorded sales require adjustment-only treatment plus a source reference.
+    expect(sql).toMatch(/petroleum_tax_business_policies_sale_basis_check/)
+    expect(sql).toMatch(/petroleum_tax_business_policies_recorded_reference_check/)
+    expect(sql).toMatch(/PETROLEUM_POLICY_BASIS_INVALID/)
+    // No account numbers or rates are hardcoded in the migration.
+    expect(sql).not.toMatch(/'2250'|'1300'|'4100'/)
   })
 
   it("uses deferred FKs for forward supersession links (atomic transactions)", () => {

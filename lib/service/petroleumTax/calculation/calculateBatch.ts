@@ -313,6 +313,13 @@ export function calculateBatchComponents(
               recoverable_classification: policy.recoverable_classification,
               revenue_cost_treatment: policy.revenue_cost_treatment,
               remitting_arrangement: policy.remitting_arrangement,
+              source_sale_recorded: policy.source_sale_recorded,
+              revenue_treatment: policy.revenue_treatment,
+              sales_amount_basis: policy.sales_amount_basis,
+              revenue_account_id: policy.revenue_account_id,
+              adjustment_debit_account_id: policy.adjustment_debit_account_id,
+              source_journal_reference: policy.source_journal_reference,
+              purchase_evidence_reference: policy.purchase_evidence_reference,
             }
           : null,
         status,

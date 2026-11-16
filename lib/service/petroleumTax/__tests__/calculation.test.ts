@@ -35,6 +35,8 @@ const COMP_BIDEC_LEVY = "comp-bidec-levy"
 const COMP_MARGIN = "comp-dealer-margin"
 const ACCOUNT_LIABILITY = "acct-liability"
 const ACCOUNT_CLEARING = "acct-clearing"
+const ACCOUNT_REVENUE = "acct-revenue"
+const ACCOUNT_ADJUST = "acct-adjust"
 
 const COMPONENTS: ComponentCatalogueView[] = [
   { id: COMP_SPT, code: "SPT", name: "Special Petroleum Tax (synthetic)", classification: "statutory_tax" },
@@ -106,6 +108,13 @@ function makePolicy(overrides: Partial<PolicyView> = {}): PolicyView {
     supplier_cost_treatment: "expense",
     recoverable_classification: "non_recoverable",
     revenue_cost_treatment: "cost",
+    source_sale_recorded: false,
+    revenue_treatment: "full_sale",
+    sales_amount_basis: "tax_inclusive",
+    revenue_account_id: ACCOUNT_REVENUE,
+    adjustment_debit_account_id: ACCOUNT_ADJUST,
+    source_journal_reference: null,
+    purchase_evidence_reference: null,
     ...overrides,
   }
 }
@@ -133,6 +142,8 @@ function makeConfig(opts: {
     accountsById: new Map([
       [ACCOUNT_LIABILITY, { id: ACCOUNT_LIABILITY, code: "2250", name: "Petroleum Tax Liability" }],
       [ACCOUNT_CLEARING, { id: ACCOUNT_CLEARING, code: "1300", name: "Petroleum Clearing" }],
+      [ACCOUNT_REVENUE, { id: ACCOUNT_REVENUE, code: "4100", name: "Fuel Sales Revenue" }],
+      [ACCOUNT_ADJUST, { id: ACCOUNT_ADJUST, code: "4105", name: "Revenue Adjustment" }],
     ]),
     windowsById: new Map((opts.windows ?? []).map((window) => [window.id, window])),
   }
@@ -455,16 +466,25 @@ describe("OMC vs BIDEC liability treatment", () => {
       makeConfig({
         rules: [makeRule({ id: "rule-1", component_id: COMP_BIDEC_LEVY })],
         liabilities: [makeLiability({ component_id: COMP_BIDEC_LEVY, remitting_party: "bidec" })],
-        policies: [makePolicy({ component_id: COMP_BIDEC_LEVY, remitting_arrangement: "bidec_remits" })],
+        policies: [
+          makePolicy({
+            component_id: COMP_BIDEC_LEVY,
+            remitting_arrangement: "bidec_remits",
+            liability_account_id: null,
+            purchase_evidence_reference: "PURCHASE-INV-0001",
+          }),
+        ],
       })
     )
     const component = result.lines[0].components[0]
     expect(component.treatment).toBe("supplier_borne_bidec")
     expect(component.calculated_amount).toBe("180.00")
-    expect(result.journal_preview.lines).toHaveLength(0)
-    expect(result.journal_preview.status).toBe("no_liability")
-    expect(result.journal_preview.treatments[0].description).toMatch(/Supplier-borne/)
+    // No petroleum liability credit line is ever produced for BIDEC-remits.
+    expect(
+      result.journal_preview.lines.filter((line) => line.account_id === ACCOUNT_LIABILITY)
+    ).toHaveLength(0)
     expect(result.omc_remittable_total).toBeNull()
+    expect(result.journal_preview.treatments[0].description).toMatch(/Supplier-borne/)
   })
 
   it("treats margins as non-tax components (never a government liability)", () => {
@@ -479,7 +499,9 @@ describe("OMC vs BIDEC liability treatment", () => {
     expect(component.classification).toBe("commercial_margin")
     expect(component.treatment).toBe("non_tax_margin")
     expect(component.calculated_amount).toBe("50.00")
-    expect(result.journal_preview.status).toBe("no_liability")
+    expect(
+      result.journal_preview.lines.filter((line) => line.account_id === ACCOUNT_LIABILITY)
+    ).toHaveLength(0)
   })
 
   it("prevents duplicate liability for the same component (base + override yields one result)", () => {
@@ -496,8 +518,11 @@ describe("OMC vs BIDEC liability treatment", () => {
     )
     expect(result.lines[0].components).toHaveLength(1)
     expect(result.lines[0].components[0].calculated_amount).toBe("100.00")
-    expect(result.journal_preview.lines.filter((line) => line.side === "credit")).toHaveLength(1)
-    expect(result.journal_preview.credit_total).toBe("100.00")
+    const liabilityCredits = result.journal_preview.lines.filter(
+      (line) => line.account_id === ACCOUNT_LIABILITY
+    )
+    expect(liabilityCredits).toHaveLength(1)
+    expect(liabilityCredits[0].amount).toBe("100.00")
   })
 })
 
@@ -554,63 +579,286 @@ describe("discrepancies, refunds and corrections", () => {
   })
 })
 
-describe("journal preview", () => {
-  it("produces a balanced tax-collection preview with tenant GL mappings", () => {
-    const result = calculateBatchComponents(
-      makeBatch(),
-      makeConfig({ rules: [makeRule({ id: "rule-1" })], liabilities: [makeLiability()], policies: [makePolicy()] })
-    )
-    const preview = result.journal_preview
+
+describe("journal preview — arrangement-aware accounting", () => {
+  function previewOf(configurable: Parameters<typeof makeConfig>[0]) {
+    return calculateBatchComponents(makeBatch(), makeConfig(configurable)).journal_preview
+  }
+
+  it("1. full-sale preview (unrecorded, tax-inclusive): revenue, receipts and liability balance", () => {
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy()],
+    })
+    expect(preview.preview_kind).toBe("complete_sale")
     expect(preview.status).toBe("ready")
     expect(preview.balanced).toBe(true)
-    expect(preview.debit_total).toBe("180.00")
-    expect(preview.credit_total).toBe("180.00")
-    const debit = preview.lines.find((line) => line.side === "debit")
-    const credit = preview.lines.find((line) => line.side === "credit")
-    expect(debit?.account_id).toBe(ACCOUNT_CLEARING)
-    expect(debit?.account_code).toBe("1300")
-    expect(credit?.account_id).toBe(ACCOUNT_LIABILITY)
-    expect(credit?.account_code).toBe("2250")
+    expect(preview.postable).toBe(false)
+    expect(preview.basis.source_sale_recorded).toBe(false)
+    expect(preview.basis.sales_amount_basis).toBe("tax_inclusive")
+    // DR receipts 1150.00 (tax-inclusive) / CR revenue 970.00 / CR liability 180.00
+    expect(preview.debit_total).toBe("1150.00")
+    expect(preview.credit_total).toBe("1150.00")
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_CLEARING)?.side).toBe("debit")
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_REVENUE)?.amount).toBe("970.00")
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_LIABILITY)?.amount).toBe("180.00")
+    expect(preview.notes.join(" ")).toMatch(/Full-sale preview/)
   })
 
-  it("shows missing requirements instead of fabricating a balanced entry", () => {
+  it("2. full-sale preview (tax-exclusive): the tax is added to receipts", () => {
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy({ sales_amount_basis: "tax_exclusive" })],
+    })
+    expect(preview.preview_kind).toBe("complete_sale")
+    expect(preview.balanced).toBe(true)
+    expect(preview.debit_total).toBe("1330.00") // 1150 net + 180 tax
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_REVENUE)?.amount).toBe("1150.00")
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_LIABILITY)?.amount).toBe("180.00")
+  })
+
+  it("3. adjustment-only preview for an already-recorded sale (no revenue/cash duplication)", () => {
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [
+        makePolicy({
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: "JE-2026-00042",
+        }),
+      ],
+    })
+    expect(preview.preview_kind).toBe("adjustment")
+    expect(preview.status).toBe("adjustment")
+    expect(preview.balanced).toBe(true)
+    expect(preview.basis.source_sale_recorded).toBe(true)
+    expect(preview.basis.source_journal_reference).toBe("JE-2026-00042")
+    // Only the adjustment: DR adjustment, CR liability. The mapped clearing
+    // and revenue accounts must NOT appear.
+    expect(preview.lines.some((line) => line.account_id === ACCOUNT_CLEARING)).toBe(false)
+    expect(preview.lines.some((line) => line.account_id === ACCOUNT_REVENUE)).toBe(false)
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_ADJUST)?.amount).toBe("180.00")
+    expect(preview.lines.find((line) => line.account_id === ACCOUNT_LIABILITY)?.amount).toBe("180.00")
+    expect(preview.debit_total).toBe("180.00")
+    expect(preview.credit_total).toBe("180.00")
+    expect(preview.notes.join(" ")).toMatch(/Adjustment-only preview/)
+  })
+
+  it("4. recorded sale without a source reference is incomplete (duplicate-risk guard)", () => {
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [
+        makePolicy({
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: null,
+        }),
+      ],
+    })
+    expect(preview.status).toBe("incomplete")
+    expect(preview.missing.join(" ")).toMatch(/Source journal\/transaction reference missing/)
+    expect(preview.lines).toHaveLength(0)
+  })
+
+  it("5. supplier-borne charge: requires purchase evidence and never creates a liability", () => {
+    const withoutEvidence = previewOf({
+      rules: [makeRule({ id: "rule-1", component_id: COMP_BIDEC_LEVY })],
+      liabilities: [makeLiability({ component_id: COMP_BIDEC_LEVY, remitting_party: "bidec" })],
+      policies: [
+        makePolicy({
+          component_id: COMP_BIDEC_LEVY,
+          remitting_arrangement: "bidec_remits",
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: "JE-1",
+          supplier_cost_treatment: "inventory_cost",
+          purchase_evidence_reference: null,
+        }),
+      ],
+    })
+    expect(withoutEvidence.status).toBe("incomplete")
+    expect(withoutEvidence.missing.join(" ")).toMatch(/Purchase evidence reference missing/)
+    expect(withoutEvidence.lines).toHaveLength(0)
+
+    const withEvidence = previewOf({
+      rules: [makeRule({ id: "rule-1", component_id: COMP_BIDEC_LEVY })],
+      liabilities: [makeLiability({ component_id: COMP_BIDEC_LEVY, remitting_party: "bidec" })],
+      policies: [
+        makePolicy({
+          component_id: COMP_BIDEC_LEVY,
+          remitting_arrangement: "bidec_remits",
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: "JE-1",
+          supplier_cost_treatment: "inventory_cost",
+          purchase_evidence_reference: "PURCHASE-INV-77",
+        }),
+      ],
+    })
+    expect(withEvidence.preview_kind).toBe("no_entry_required")
+    expect(withEvidence.lines).toHaveLength(0)
+    expect(withEvidence.treatments[0].description).toMatch(/purchase evidence: PURCHASE-INV-77/)
+  })
+
+  it("6. different tenants' approved policies drive different GL mappings", () => {
+    const tenantA = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy({ liability_account_id: ACCOUNT_LIABILITY })],
+    })
+    const tenantB = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy({ liability_account_id: ACCOUNT_ADJUST })],
+    })
+    expect(
+      tenantA.lines.find((line) => line.side === "credit" && line.amount === "180.00")?.account_id
+    ).toBe(ACCOUNT_LIABILITY)
+    expect(
+      tenantB.lines.find((line) => line.side === "credit" && line.amount === "180.00")?.account_id
+    ).toBe(ACCOUNT_ADJUST)
+  })
+
+  it("7. missing or unapproved configuration blocks the preview", () => {
+    const noPolicy = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [],
+    })
+    expect(noPolicy.status).toBe("incomplete")
+    expect(noPolicy.missing.join(" ")).toMatch(/policy missing/)
+
+    const missingRevenue = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy({ revenue_account_id: null })],
+    })
+    expect(missingRevenue.status).toBe("incomplete")
+    expect(missingRevenue.missing.join(" ")).toMatch(/Revenue account mapping missing/)
+    expect(missingRevenue.lines).toHaveLength(0)
+
+    const missingLiability = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy({ liability_account_id: null })],
+    })
+    expect(missingLiability.status).toBe("incomplete")
+    expect(missingLiability.missing.join(" ")).toMatch(/Liability account mapping missing/)
+  })
+
+  it("8. a balanced preview is never automatically complete or postable", () => {
+    // No lines and a zero debit/credit total is trivially 'balanced', but the
+    // missing purchase evidence keeps the preview incomplete and non-postable.
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1", component_id: COMP_BIDEC_LEVY })],
+      liabilities: [makeLiability({ component_id: COMP_BIDEC_LEVY, remitting_party: "bidec" })],
+      policies: [
+        makePolicy({
+          component_id: COMP_BIDEC_LEVY,
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: "JE-1",
+          supplier_cost_treatment: "inventory_cost",
+          purchase_evidence_reference: null,
+        }),
+      ],
+    })
+    expect(preview.balanced).toBe(true)
+    expect(preview.status).toBe("incomplete")
+    expect(preview.postable).toBe(false)
+  })
+
+  it("9. net-negative refunds require review and fabricate no entry", () => {
+    const refundLine = {
+      ...makeBatch().lines[0],
+      quantity: "-100.000000",
+      gross_sales: "-120.00",
+      net_sales: "-120.00",
+      transaction_classification: "refund",
+    }
     const result = calculateBatchComponents(
-      makeBatch(),
+      makeBatch({ lines: [refundLine] }),
       makeConfig({
         rules: [makeRule({ id: "rule-1" })],
         liabilities: [makeLiability()],
-        policies: [makePolicy({ liability_account_id: null })],
+        policies: [makePolicy()],
       })
     )
-    const preview = result.journal_preview
-    expect(preview.status).toBe("incomplete")
-    expect(preview.balanced).toBe(false)
-    expect(preview.lines).toHaveLength(0)
-    expect(preview.missing.join(" ")).toMatch(/Liability account mapping missing/)
-  })
-
-  it("reports a no-liability preview when nothing is OMC-remittable", () => {
-    const result = calculateBatchComponents(
-      makeBatch(),
-      makeConfig({
-        rules: [makeRule({ id: "rule-1", component_id: COMP_BIDEC_LEVY })],
-        liabilities: [makeLiability({ component_id: COMP_BIDEC_LEVY, remitting_party: "bidec" })],
-        policies: [makePolicy({ component_id: COMP_BIDEC_LEVY })],
-      })
-    )
-    expect(result.journal_preview.status).toBe("no_liability")
-    expect(result.journal_preview.balanced).toBe(true)
+    expect(result.journal_preview.status).toBe("incomplete")
     expect(result.journal_preview.lines).toHaveLength(0)
+    expect(result.journal_preview.missing.join(" ")).toMatch(/negative/)
   })
 
-  it("never creates journal records — the preview is pure data", () => {
-    const result = calculateBatchComponents(
-      makeBatch(),
-      makeConfig({ rules: [makeRule({ id: "rule-1" })], liabilities: [makeLiability()], policies: [makePolicy()] })
+  it("10. conflicting approved policies across components block the arrangement", () => {
+    const preview = previewOf({
+      rules: [
+        makeRule({ id: "rule-spt", component_id: COMP_SPT }),
+        makeRule({ id: "rule-margin", component_id: COMP_MARGIN, fixed_amount: "0.05" }),
+      ],
+      liabilities: [makeLiability()],
+      policies: [
+        makePolicy({ component_id: COMP_SPT }),
+        makePolicy({
+          id: "policy-2",
+          component_id: COMP_MARGIN,
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: "JE-9",
+        }),
+      ],
+    })
+    expect(preview.status).toBe("incomplete")
+    expect(preview.missing.join(" ")).toMatch(/disagree on the accounting basis/)
+    expect(preview.lines).toHaveLength(0)
+  })
+
+  it("11. no-entry-required when a recorded sale has no OMC liability", () => {
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1", component_id: COMP_BIDEC_LEVY })],
+      liabilities: [makeLiability({ component_id: COMP_BIDEC_LEVY, remitting_party: "bidec" })],
+      policies: [
+        makePolicy({
+          component_id: COMP_BIDEC_LEVY,
+          source_sale_recorded: true,
+          revenue_treatment: "adjustment_only",
+          source_journal_reference: "JE-1",
+          supplier_cost_treatment: "not_applicable",
+          purchase_evidence_reference: null,
+        }),
+      ],
+    })
+    expect(preview.preview_kind).toBe("no_entry_required")
+    expect(preview.status).toBe("no_entry_required")
+    expect(preview.balanced).toBe(true)
+    expect(preview.lines).toHaveLength(0)
+    expect(preview.notes.join(" ")).toMatch(/already recorded/)
+  })
+
+  it("12. preview output is pure data (no persistence, no posting)", () => {
+    const preview = previewOf({
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy()],
+    })
+    expect(Object.keys(preview).sort()).toEqual(
+      [
+        "balanced",
+        "basis",
+        "credit_total",
+        "debit_total",
+        "lines",
+        "missing",
+        "notes",
+        "postable",
+        "preview_kind",
+        "status",
+        "treatments",
+      ].sort()
     )
-    // Structure only: a preview object with lines/totals; no persistence API.
-    expect(Object.keys(result.journal_preview).sort()).toEqual(
-      ["balanced", "credit_total", "debit_total", "lines", "missing", "status", "treatments"].sort()
-    )
+    expect(preview.postable).toBe(false)
   })
 })

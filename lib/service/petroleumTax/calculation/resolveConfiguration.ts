@@ -189,7 +189,7 @@ export async function loadCalculationConfiguration(
     supabase
       .from("petroleum_tax_business_policies")
       .select(
-        "id, version, component_id, product_id, effective_start_date, effective_end_date, status, remitting_arrangement, liability_account_id, clearing_account_id, supplier_cost_treatment, recoverable_classification, revenue_cost_treatment"
+        "id, version, component_id, product_id, effective_start_date, effective_end_date, status, remitting_arrangement, liability_account_id, clearing_account_id, supplier_cost_treatment, recoverable_classification, revenue_cost_treatment, source_sale_recorded, revenue_treatment, sales_amount_basis, revenue_account_id, adjustment_debit_account_id, source_journal_reference, purchase_evidence_reference"
       )
       .eq("business_id", businessId)
       .limit(2000),
@@ -277,6 +277,13 @@ export async function loadCalculationConfiguration(
     supplier_cost_treatment: (row.supplier_cost_treatment as string | null) ?? null,
     recoverable_classification: (row.recoverable_classification as string | null) ?? null,
     revenue_cost_treatment: (row.revenue_cost_treatment as string | null) ?? null,
+    source_sale_recorded: Boolean(row.source_sale_recorded),
+    revenue_treatment: (row.revenue_treatment as string) ?? "full_sale",
+    sales_amount_basis: (row.sales_amount_basis as string) ?? "tax_inclusive",
+    revenue_account_id: (row.revenue_account_id as string | null) ?? null,
+    adjustment_debit_account_id: (row.adjustment_debit_account_id as string | null) ?? null,
+    source_journal_reference: (row.source_journal_reference as string | null) ?? null,
+    purchase_evidence_reference: (row.purchase_evidence_reference as string | null) ?? null,
   }))
 
   const accountsById = new Map(

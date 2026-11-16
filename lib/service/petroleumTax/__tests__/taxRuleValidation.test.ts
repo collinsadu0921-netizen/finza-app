@@ -280,6 +280,54 @@ describe("validatePetroleumBusinessPolicyInput", () => {
       validatePetroleumBusinessPolicyInput({ ...validPolicy, effective_end_date: "2025-12-31" }).ok
     ).toBe(false)
   })
+
+  it("enforces the accounting-basis controls (Stage 05 fix)", () => {
+    // Recorded sales require adjustment-only treatment AND a source reference.
+    const validRecorded = validatePetroleumBusinessPolicyInput({
+      ...validPolicy,
+      source_sale_recorded: true,
+      revenue_treatment: "adjustment_only",
+      source_journal_reference: "JE-2026-00042",
+      revenue_account_id: null,
+      adjustment_debit_account_id: null,
+    })
+    expect(validRecorded.ok).toBe(true)
+
+    expect(
+      validatePetroleumBusinessPolicyInput({
+        ...validPolicy,
+        source_sale_recorded: true,
+        revenue_treatment: "adjustment_only",
+        source_journal_reference: null,
+      }).ok
+    ).toBe(false)
+
+    // Unrecorded sales must use full-sale treatment; mixing arrangements is
+    // rejected to prevent duplicate revenue/cash recognition.
+    expect(
+      validatePetroleumBusinessPolicyInput({
+        ...validPolicy,
+        source_sale_recorded: false,
+        revenue_treatment: "adjustment_only",
+      }).ok
+    ).toBe(false)
+    expect(
+      validatePetroleumBusinessPolicyInput({
+        ...validPolicy,
+        source_sale_recorded: true,
+        revenue_treatment: "full_sale",
+        source_journal_reference: "JE-1",
+      }).ok
+    ).toBe(false)
+
+    // Explicit sales basis only.
+    expect(
+      validatePetroleumBusinessPolicyInput({ ...validPolicy, sales_amount_basis: "guess" }).ok
+    ).toBe(false)
+    expect(
+      validatePetroleumBusinessPolicyInput({ ...validPolicy, sales_amount_basis: "tax_exclusive" }).ok
+    ).toBe(true)
+  })
 })
 
 describe("validatePetroleumApprovalInput", () => {
