@@ -81,10 +81,17 @@ function aggregateLines(lines: JournalPreviewLine[]): JournalPreviewLine[] {
   })
 }
 
+export type BatchArrangementOverride = {
+  /** Reviewer-confirmed recognition status for this specific batch. */
+  sourceSaleRecorded: boolean
+  sourceJournalReference?: string | null
+}
+
 export function buildJournalPreview(
   batch: BatchCalculation["batch"],
   lines: LineCalculation[],
-  config: CalculationConfiguration
+  config: CalculationConfiguration,
+  arrangementOverride?: BatchArrangementOverride
 ): JournalPreview {
   void batch
   /** Gaps that make the entry amounts/mappings undeterminable. */
@@ -157,6 +164,17 @@ export function buildJournalPreview(
     revenueTreatment = first.revenue_treatment
     salesAmountBasis = first.sales_amount_basis
     sourceJournalReference = first.source_journal_reference
+  }
+
+  // Batch-level reviewer confirmation overrides the tenant-wide recognition
+  // flag: the policy defines the permitted methods and mappings, while the
+  // reviewer confirms the actual status for THIS batch.
+  if (arrangementOverride) {
+    sourceSaleRecorded = arrangementOverride.sourceSaleRecorded
+    revenueTreatment = arrangementOverride.sourceSaleRecorded ? "adjustment_only" : "full_sale"
+    if (arrangementOverride.sourceJournalReference !== undefined) {
+      sourceJournalReference = arrangementOverride.sourceJournalReference
+    }
   }
 
   const netSales = addDecimalStrings(lines.map((line) => line.line.net_sales), 2)

@@ -26,6 +26,7 @@ import type {
   CalculationStatus,
   LineCalculation,
 } from "./types"
+import type { BatchArrangementOverride } from "./journalPreview"
 import {
   isEffectiveOn,
   resolveHistoricalWindow,
@@ -74,7 +75,8 @@ function treatmentFor(
 
 export function calculateBatchComponents(
   batch: CalculationBatchView,
-  config: CalculationConfiguration
+  config: CalculationConfiguration,
+  arrangementOverride?: BatchArrangementOverride
 ): BatchCalculation {
   const batchIssues: string[] = []
 
@@ -362,7 +364,7 @@ export function calculateBatchComponents(
       )
     : null
 
-  const journalPreview = buildJournalPreview(batch, lines, config)
+  const journalPreview = buildJournalPreview(batch, lines, config, arrangementOverride)
 
   const status = worstStatus(lines.map((line) => line.status))
 
