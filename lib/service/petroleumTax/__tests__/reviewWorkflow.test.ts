@@ -340,6 +340,10 @@ describe("migration 710 guards", () => {
     expect(sql).toMatch(/petroleum_batch_reversal/)
     expect(sql).toMatch(/FROM public\.petroleum_sales_batches b/)
     expect(sql).toMatch(/p_posting_source <> 'system'/)
+    // The redefinition must be the AUTHORITATIVE hardened lineage (598), not
+    // the older 418 body: direct-write authorization must be preserved.
+    expect(sql).toMatch(/finza_assert_direct_journal_write_authorized/)
+    expect(sql).toMatch(/request\.jwt\.claim\.sub/)
   })
 
   it("grants RPC execution to the service role only", () => {

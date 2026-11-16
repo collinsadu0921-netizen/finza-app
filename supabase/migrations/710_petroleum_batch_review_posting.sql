@@ -411,6 +411,7 @@ DECLARE
   v_journal_id UUID;
   v_posting_date DATE;
   v_reference_type TEXT;
+  v_reversed_journal_id UUID;
 BEGIN
   IF p_posted_by IS NULL THEN
     RAISE EXCEPTION 'PETROLEUM_ACTOR_REQUIRED: poster is required';
@@ -518,17 +519,26 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'PETROLEUM_REVIEW_INVALID: the original posted review no longer exists';
     END IF;
+    SELECT r.journal_entry_id INTO v_reversed_journal_id
+    FROM public.petroleum_batch_reviews r
+    WHERE r.id = v_review.reverses_review_id;
+    IF v_reversed_journal_id IS NULL THEN
+      RAISE EXCEPTION 'PETROLEUM_REVIEW_INVALID: the original review has no ledger journal to reverse';
+    END IF;
     v_reference_type := 'petroleum_batch_reversal';
   ELSE
     v_reference_type := 'petroleum_batch';
   END IF;
 
   IF v_review.accounting_treatment NOT IN ('no_entry_required', 'supplier_borne') THEN
+    -- The hardened post_journal_entry authorizes against auth.uid(); the
+    -- server-verified poster becomes the current actor for this transaction.
+    PERFORM set_config('request.jwt.claim.sub', p_posted_by::text, true);
     v_journal_id := public.post_journal_entry(
       v_review.business_id,
       v_posting_date,
       'Petroleum batch ' || v_batch.external_batch_id || ' v' || v_batch.external_version ||
-        ' — ' || replace(v_review.accounting_treatment, '_', ' ') || ' (review ' || left(v_review.id::text, 8) || ')',
+        ' - ' || replace(v_review.accounting_treatment, '_', ' ') || ' (review ' || left(v_review.id::text, 8) || ')',
       v_reference_type,
       v_review.batch_id,
       v_entries,
@@ -536,7 +546,9 @@ BEGIN
       p_posted_by,
       NULL, NULL, NULL,
       NULL,
-      'system'
+      'system',
+      FALSE,
+      v_reversed_journal_id
     );
   END IF;
 
@@ -573,53 +585,19 @@ GRANT EXECUTE ON FUNCTION public.reject_petroleum_batch_review(UUID, UUID, TEXT)
 GRANT EXECUTE ON FUNCTION public.invalidate_petroleum_batch_review(UUID, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.post_petroleum_batch_review(UUID, UUID, TEXT) TO service_role;
 
--- ----------------------------------------------------------------------------
--- Revenue-guard extension in post_journal_entry (Stage 06).
---
--- Full-sale petroleum previews credit a revenue account. The hardened posting
--- function only permits revenue credits for known automated sources; like the
--- earlier retail/service-intent integrations, petroleum batches are added as
--- a verified system source (reference_id must be a petroleum batch of this
--- business). Existing branches are unchanged.
--- ----------------------------------------------------------------------------
--- ============================================================================
--- Migration 418: Allow revenue lines for retail POS (reference_type = sale)
--- ============================================================================
--- post_sale_to_ledger calls post_journal_entry(..., 'sale', p_sale_id, ...)
--- with a credit to account 4000 (revenue). Migration 328's revenue guard only
--- allowed invoice, credit_note, reversal, or flagged adjustment/reconciliation,
--- so POS sales failed with:
---   "Revenue journal lines are only allowed for invoice issuance ..."
---
--- FIX: Treat reference_type = 'sale' as a first-class revenue source when
---      posting_source = system (retail/POS automation), reference_id is set,
---      and the row exists in sales for this business.
--- ============================================================================
 
-CREATE OR REPLACE FUNCTION post_journal_entry(
-  p_business_id UUID,
-  p_date DATE,
-  p_description TEXT,
-  p_reference_type TEXT,
-  p_reference_id UUID,
-  p_lines JSONB,
-  p_is_adjustment BOOLEAN DEFAULT FALSE,
-  p_adjustment_reason TEXT DEFAULT NULL,
-  p_adjustment_ref TEXT DEFAULT NULL,
-  p_created_by UUID DEFAULT NULL,
-  p_entry_type TEXT DEFAULT NULL,
-  p_backfill_reason TEXT DEFAULT NULL,
-  p_backfill_actor TEXT DEFAULT NULL,
-  p_posted_by_accountant_id UUID DEFAULT NULL,
-  p_posting_source TEXT DEFAULT NULL,
-  p_is_revenue_correction BOOLEAN DEFAULT FALSE,
-  p_reverses_entry_id UUID DEFAULT NULL
-)
-RETURNS UUID
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
-AS $$
+-- ----------------------------------------------------------------------------
+-- Revenue-guard extension in the AUTHORITATIVE post_journal_entry (598 lineage).
+-- The hardened body (direct-write authorization, JWT/subscription/tier/
+-- permission checks) is preserved verbatim with ONE petroleum branch added.
+-- Never copy an older ledger body.
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.post_journal_entry(p_business_id uuid, p_date date, p_description text, p_reference_type text, p_reference_id uuid, p_lines jsonb, p_is_adjustment boolean DEFAULT false, p_adjustment_reason text DEFAULT NULL::text, p_adjustment_ref text DEFAULT NULL::text, p_created_by uuid DEFAULT NULL::uuid, p_entry_type text DEFAULT NULL::text, p_backfill_reason text DEFAULT NULL::text, p_backfill_actor text DEFAULT NULL::text, p_posted_by_accountant_id uuid DEFAULT NULL::uuid, p_posting_source text DEFAULT NULL::text, p_is_revenue_correction boolean DEFAULT false, p_reverses_entry_id uuid DEFAULT NULL::uuid)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
 DECLARE
   journal_id UUID;
   line JSONB;
@@ -637,6 +615,12 @@ DECLARE
   v_period_id UUID;
   v_accounting_start_date DATE;
 BEGIN
+  IF auth.uid() IS NOT NULL
+     AND COALESCE(auth.role(), '') <> 'service_role'
+     AND pg_trigger_depth() = 0 THEN
+    PERFORM public.finza_assert_direct_journal_write_authorized(p_business_id);
+  END IF;
+
   IF p_posting_source IS NULL THEN
     RAISE EXCEPTION 'posting_source is required and must be explicitly set to ''system'' or ''accountant''';
   END IF;
@@ -869,8 +853,5 @@ BEGIN
 
   RETURN journal_id;
 END;
-$$;
-
-COMMENT ON FUNCTION post_journal_entry(UUID, DATE, TEXT, TEXT, UUID, JSONB, BOOLEAN, TEXT, TEXT, UUID, TEXT, TEXT, TEXT, UUID, TEXT, BOOLEAN, UUID) IS
-  'Posts journal entry. Allows reference_type = reversal when is_adjustment (General Ledger Reverse). Optional reverses_entry_id links reversal JEs to original. Revenue to 4000 allowed for reference_type = sale when posting_source = system and reference_id is a sales row for the business (retail POS).';
-
+$function$
+;
