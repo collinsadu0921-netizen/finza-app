@@ -7,6 +7,7 @@ import { describe, it, expect } from "@jest/globals"
 import {
   calculateGslWorkpaper,
   calculateVatApportionment,
+  calculateVatReturnReconciliation,
   classifyPetroleumSupplies,
   findEffectiveApproved,
   formatAmount,
@@ -204,6 +205,133 @@ describe("mixed-input VAT apportionment", () => {
     expect(breakdown.direct_taxable.vat).toBe(300)
     expect(breakdown.direct_taxable.nhil).toBe(10)
     expect(breakdown.common.vat).toBe(600)
+  })
+
+  it("uses the ordinary ratio exactly at the 5% and 95% boundaries", () => {
+    const low = calculateVatApportionment({
+      config: apportionmentConfig({ full_recovery_threshold_percent: 95, no_recovery_threshold_percent: 5 }),
+      directTaxable: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      directExempt: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      common: { vat: 1000, nhil: 0, getfund: 0, covid: 0 },
+      taxableTurnover: 5,
+      exemptTurnover: 95,
+    })
+    expect(low.ratioPercent).toBe(5)
+    expect(low.recoveryFactor).toBeCloseTo(0.05)
+    expect(low.recoverableCommon.vat).toBe(50)
+
+    const high = calculateVatApportionment({
+      config: apportionmentConfig({ full_recovery_threshold_percent: 95, no_recovery_threshold_percent: 5 }),
+      directTaxable: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      directExempt: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      common: { vat: 1000, nhil: 0, getfund: 0, covid: 0 },
+      taxableTurnover: 95,
+      exemptTurnover: 5,
+    })
+    expect(high.ratioPercent).toBe(95)
+    expect(high.recoveryFactor).toBeCloseTo(0.95)
+    expect(high.recoverableCommon.vat).toBe(950)
+  })
+
+  it("applies no recovery below 5% and full recovery above 95%", () => {
+    const below = calculateVatApportionment({
+      config: apportionmentConfig({ full_recovery_threshold_percent: 95, no_recovery_threshold_percent: 5 }),
+      directTaxable: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      directExempt: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      common: { vat: 1000, nhil: 0, getfund: 0, covid: 0 },
+      taxableTurnover: 4.99,
+      exemptTurnover: 95.01,
+    })
+    expect(below.recoveryFactor).toBe(0)
+
+    const above = calculateVatApportionment({
+      config: apportionmentConfig({ full_recovery_threshold_percent: 95, no_recovery_threshold_percent: 5 }),
+      directTaxable: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      directExempt: { vat: 0, nhil: 0, getfund: 0, covid: 0 },
+      common: { vat: 1000, nhil: 0, getfund: 0, covid: 0 },
+      taxableTurnover: 95.01,
+      exemptTurnover: 4.99,
+    })
+    expect(above.recoveryFactor).toBe(1)
+  })
+})
+
+describe("VAT workpaper-to-return reconciliation", () => {
+  it("requires the return adjustment that removes non-deductible input tax", () => {
+    const result = calculateVatReturnReconciliation({
+      workpaper: {
+        status: "approved",
+        stale: false,
+        taxablePetroleumSupplies: 0,
+        existingVatOutputTax: 0,
+        taxableOutputConfirmed: false,
+        recoverableInputTax: 600,
+      },
+      vatReturn: {
+        totalInputTax: 1000,
+        inputAdjustment: 0,
+        totalOutputTax: 0,
+        outputAdjustment: 0,
+      },
+    })
+    expect(result.requiredInputAdjustment).toBe(-400)
+    expect(result.inputAdjustmentDifference).toBe(400)
+    expect(result.reconciled).toBe(false)
+  })
+
+  it("reconciles when the recorded adjustment matches and output is confirmed", () => {
+    const result = calculateVatReturnReconciliation({
+      workpaper: {
+        status: "approved",
+        stale: false,
+        taxablePetroleumSupplies: 5000,
+        existingVatOutputTax: 750,
+        taxableOutputConfirmed: true,
+        recoverableInputTax: 600,
+      },
+      vatReturn: {
+        totalInputTax: 600,
+        inputAdjustment: 0,
+        totalOutputTax: 750,
+        outputAdjustment: 0,
+      },
+    })
+    expect(result.requiredInputAdjustment).toBe(0)
+    expect(result.reconciled).toBe(true)
+  })
+
+  it("blocks a stale workpaper even when figures match", () => {
+    const result = calculateVatReturnReconciliation({
+      workpaper: {
+        status: "approved",
+        stale: true,
+        taxablePetroleumSupplies: 0,
+        existingVatOutputTax: 0,
+        taxableOutputConfirmed: false,
+        recoverableInputTax: 0,
+      },
+      vatReturn: {
+        totalInputTax: 0,
+        inputAdjustment: 0,
+        totalOutputTax: 0,
+        outputAdjustment: 0,
+      },
+    })
+    expect(result.reconciled).toBe(false)
+    expect(result.blockingReasons.join(" ")).toContain("changed")
+  })
+
+  it("does not block non-petroleum returns with no workpaper", () => {
+    const result = calculateVatReturnReconciliation({
+      workpaper: null,
+      vatReturn: {
+        totalInputTax: 100,
+        inputAdjustment: 0,
+        totalOutputTax: 150,
+        outputAdjustment: 0,
+      },
+    })
+    expect(result.reconciled).toBe(true)
   })
 })
 

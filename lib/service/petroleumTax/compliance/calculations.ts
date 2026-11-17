@@ -170,8 +170,11 @@ export function calculateVatApportionment(params: {
 
   let factor = 0
   if (ratioPercent != null) {
-    if (full != null && ratioPercent >= full) factor = 1
-    else if (none != null && ratioPercent <= none) factor = 0
+    // Act 870 boundary rule: below the low threshold = no recovery, above the
+    // high threshold = full recovery; a ratio exactly on either boundary uses
+    // the ordinary turnover ratio.
+    if (full != null && ratioPercent > full) factor = 1
+    else if (none != null && ratioPercent < none) factor = 0
     else if (commonTotal <= deMinimis) factor = 1
     else factor = ratioPercent / 100
   }
@@ -339,4 +342,124 @@ export function findEffectiveApproved<T extends {
       )
       .sort((a, b) => b.version - a.version)[0] ?? null
   )
+}
+
+export type VatReturnReconciliationResult = {
+  requiredInputAdjustment: number
+  inputAdjustmentDifference: number
+  inputTaxDifference: number
+  outputTaxDifference: number
+  outputRecognized: boolean
+  reconciled: boolean
+  blockingReasons: string[]
+}
+
+/**
+ * Mirrors the database reconciliation for previews/tests. The database RPC is
+ * authoritative; this never posts an adjustment.
+ */
+export function calculateVatReturnReconciliation(params: {
+  workpaper: {
+    status: string
+    stale: boolean
+    taxablePetroleumSupplies: number
+    existingVatOutputTax: number
+    taxableOutputConfirmed: boolean
+    recoverableInputTax: number
+  } | null
+  vatReturn: {
+    totalInputTax: number
+    inputAdjustment: number
+    totalOutputTax: number
+    outputAdjustment: number
+  } | null
+}): VatReturnReconciliationResult {
+  const reasons: string[] = []
+  if (!params.workpaper) {
+    return {
+      requiredInputAdjustment: 0,
+      inputAdjustmentDifference: 0,
+      inputTaxDifference: 0,
+      outputTaxDifference: 0,
+      outputRecognized: true,
+      reconciled: true,
+      blockingReasons: [],
+    }
+  }
+
+  const workpaper = params.workpaper
+  if (workpaper.status !== "approved") {
+    reasons.push(
+      `The latest petroleum VAT workpaper is ${workpaper.status}; only an approved workpaper can be reconciled.`
+    )
+  }
+  if (workpaper.stale) {
+    reasons.push(
+      "Underlying VAT source data or ledger figures changed after the workpaper was prepared; rebuild and re-approve it."
+    )
+  }
+  const outputRecognized =
+    workpaper.taxablePetroleumSupplies <= 0 ||
+    (workpaper.taxableOutputConfirmed && workpaper.existingVatOutputTax > 0)
+  if (!outputRecognized) {
+    reasons.push(
+      "Taxable petroleum supplies exist but the corresponding output tax has not been confirmed in the existing VAT ledger with source and evidence references."
+    )
+  }
+
+  let requiredInputAdjustment = 0
+  let inputAdjustmentDifference = 0
+  let inputTaxDifference = 0
+  let outputTaxDifference = 0
+
+  if (!params.vatReturn) {
+    reasons.push("No VAT return exists for this period; create the return before reconciling.")
+  } else {
+    const vatReturn = params.vatReturn
+    const ledgerInputTax = roundHalfUp(
+      vatReturn.totalInputTax - vatReturn.inputAdjustment,
+      2
+    )
+    requiredInputAdjustment = roundHalfUp(
+      workpaper.recoverableInputTax - ledgerInputTax,
+      2
+    )
+    inputAdjustmentDifference = roundHalfUp(
+      vatReturn.inputAdjustment - requiredInputAdjustment,
+      2
+    )
+    inputTaxDifference = roundHalfUp(
+      vatReturn.totalInputTax - workpaper.recoverableInputTax,
+      2
+    )
+    outputTaxDifference = roundHalfUp(
+      vatReturn.totalOutputTax - vatReturn.outputAdjustment - workpaper.existingVatOutputTax,
+      2
+    )
+    if (Math.abs(inputAdjustmentDifference) > 0.01) {
+      reasons.push(
+        `The VAT return input adjustment is ${vatReturn.inputAdjustment} but ${requiredInputAdjustment} is required to reconcile to the approved workpaper.`
+      )
+    }
+    if (Math.abs(inputTaxDifference) > 0.01) {
+      reasons.push(
+        `VAT return input tax differs from the approved workpaper by ${inputTaxDifference} after adjustment.`
+      )
+    }
+    if (Math.abs(outputTaxDifference) > 0.01) {
+      reasons.push(
+        `VAT return output tax differs from the existing ledger figure recorded by the workpaper by ${outputTaxDifference}.`
+      )
+    }
+  }
+
+  return {
+    requiredInputAdjustment,
+    inputAdjustmentDifference,
+    inputTaxDifference,
+    outputTaxDifference,
+    outputRecognized,
+    reconciled: reasons.length === 0,
+    blockingReasons: reasons,
+  }
 }

@@ -65,7 +65,10 @@ describe("Stage 08 VAT schema", () => {
 describe("Stage 08 GSL and CIT integration", () => {
   it("stores approved GSL configuration without a hardcoded rate", () => {
     expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS public\.petroleum_gsl_configs/)
-    expect(sql).toMatch(/basis TEXT NOT NULL CHECK/)
+    expect(sql).toMatch(/basis TEXT NOT NULL DEFAULT 'accounting_profit'/)
+    expect(sql).toMatch(/CHECK \(basis = 'accounting_profit'\)/)
+    expect(sql).toMatch(/category TEXT NOT NULL DEFAULT 'A' CHECK \(BTRIM\(category\) = 'A'\)/)
+    expect(sql).toMatch(/cit_deductible BOOLEAN NOT NULL DEFAULT FALSE CHECK \(cit_deductible = FALSE\)/)
     expect(sql).toMatch(/rate_percent NUMERIC\(9,4\) NOT NULL CHECK \(rate_percent > 0 AND rate_percent <= 100\)/)
     expect(sql).not.toMatch(/^\s*rate_percent\s+NUMERIC[^\n]*DEFAULT/im)
     expect(sql).toMatch(/official_source_reference TEXT NOT NULL/)
@@ -139,15 +142,70 @@ describe("Stage 08 accounting and security guards", () => {
       "approve_petroleum_vat_apportionment_config",
       "build_petroleum_vat_workpaper",
       "approve_petroleum_vat_workpaper",
+      "confirm_petroleum_vat_output_tax",
       "upsert_petroleum_gsl_config",
       "approve_petroleum_gsl_config",
       "record_petroleum_gsl_payment",
       "build_petroleum_gsl_workpaper",
       "approve_petroleum_gsl_workpaper",
       "get_petroleum_cit_integration",
+      "get_petroleum_vat_return_reconciliation",
+      "assert_petroleum_vat_return_reconciled",
     ]) {
       expect(sql).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${fn}\\([^)]*\\) FROM PUBLIC, anon, authenticated`))
       expect(sql).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${fn}\\([^)]*\\) TO service_role`))
     }
+  })
+
+  it("reconciles input tax to real source documents by component and excludes other debits", () => {
+    expect(sql).toMatch(/je\.reference_type IN \('bill', 'expense'\)/)
+    expect(sql).toMatch(/source_input_vat NUMERIC\(18,2\) NOT NULL DEFAULT 0/)
+    expect(sql).toMatch(/source_input_nhil NUMERIC\(18,2\) NOT NULL DEFAULT 0/)
+    expect(sql).toMatch(/source_input_getfund NUMERIC\(18,2\) NOT NULL DEFAULT 0/)
+    expect(sql).toMatch(/source_input_covid NUMERIC\(18,2\) NOT NULL DEFAULT 0/)
+    expect(sql).toMatch(/excluded_input_tax NUMERIC\(18,2\) NOT NULL DEFAULT 0/)
+    expect(sql).toMatch(/input_difference_vat NUMERIC\(18,2\) NOT NULL DEFAULT 0/)
+    expect(sql).toMatch(/Input VAT differs by %s from the eligible bill\/expense source debits/)
+    expect(sql).toMatch(/COVID levy input tax is not applicable to this period/)
+  })
+
+  it("blocks approval of taxable supplies without confirmed output tax", () => {
+    expect(sql).toMatch(/taxable_output_confirmed BOOLEAN NOT NULL DEFAULT FALSE/)
+    expect(sql).toMatch(/taxable_output_reference TEXT/)
+    expect(sql).toMatch(/taxable_output_evidence_reference TEXT/)
+    expect(sql).toMatch(/PETROLEUM_VAT_OUTPUT_CONFIRMATION_REQUIRED/)
+    expect(sql).toMatch(/PETROLEUM_VAT_OUTPUT_UNRECOGNIZED/)
+    expect(sql).toMatch(/confirm_petroleum_vat_output_tax/)
+  })
+
+  it("reconciles the workpaper to the existing VAT return adjustment mechanism", () => {
+    expect(sql).toMatch(/get_petroleum_vat_return_reconciliation/)
+    expect(sql).toMatch(/assert_petroleum_vat_return_reconciled/)
+    expect(sql).toMatch(/input_adjustment/)
+    expect(sql).toMatch(/required_input_adjustment/)
+    expect(sql).toMatch(/PETROLEUM_VAT_RETURN_NOT_RECONCILED/)
+    expect(sql).toMatch(/source_fingerprint TEXT NOT NULL/)
+    expect(sql).toMatch(/finza_petroleum_vat_source_fingerprint/)
+  })
+
+  it("uses strict 5%/95% style boundaries from approved configuration", () => {
+    expect(sql).toMatch(/v_ratio > v_config\.full_recovery_threshold_percent/)
+    expect(sql).toMatch(/v_ratio < v_config\.no_recovery_threshold_percent/)
+    expect(sql).not.toMatch(/v_ratio >= v_config\.full_recovery_threshold_percent/)
+    expect(sql).not.toMatch(/v_ratio <= v_config\.no_recovery_threshold_percent/)
+  })
+
+  it("includes legacy CIT provisions without period_start", () => {
+    expect(sql).toMatch(/p\.period_start IS NULL/)
+    expect(sql).toMatch(/p\.fiscal_year = p_fiscal_year/)
+    expect(sql).toMatch(/p\.period_label LIKE '%' \|\| p_fiscal_year::text \|\| '%'/)
+  })
+
+  it("scopes invalidation to the affected product, configuration or period", () => {
+    expect(sql).toMatch(/finza_invalidate_vat_workpapers_classification/)
+    expect(sql).toMatch(/l\.product_id = NEW\.product_id/)
+    expect(sql).toMatch(/finza_invalidate_vat_workpapers_config/)
+    expect(sql).toMatch(/w\.config_id = NEW\.id/)
+    expect(sql).not.toMatch(/finza_invalidate_vat_workpapers_effective/)
   })
 })

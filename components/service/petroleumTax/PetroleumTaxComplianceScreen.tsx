@@ -9,6 +9,7 @@ import type {
   GslConfig,
   VatApportionmentConfig,
   VatProductClassification,
+  VatReturnReconciliation,
   VatWorkpaper,
 } from "@/lib/service/petroleumTax/compliance/types"
 
@@ -88,12 +89,18 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
     period_start_date: `${YEAR}-06-01`,
     period_end_date: `${YEAR}-06-30`,
   })
+  const [outputConfirmForm, setOutputConfirmForm] = useState({
+    workpaper_id: "",
+    recognized_reference: "",
+    evidence_reference: "",
+  })
+  const [vatReconciliation, setVatReconciliation] = useState<VatReturnReconciliation | null>(null)
   const [gslConfigForm, setGslConfigForm] = useState({
     levy_code: "GSL",
     label: "Growth and Sustainability Levy",
     basis: "accounting_profit",
     rate_percent: "",
-    category: "",
+    category: "A",
     frequency: "both",
     rounding_scale: "2",
     official_source_reference: "",
@@ -184,6 +191,29 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
     }
   }
 
+  async function loadVatReconciliation() {
+    setBusy(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const params = new URLSearchParams({
+        business_id: businessId,
+        period_start_date: vatPeriod.period_start_date,
+        period_end_date: vatPeriod.period_end_date,
+      })
+      const response = await fetch(
+        `/api/service/petroleum-tax/compliance/vat?${params.toString()}`
+      )
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || "VAT reconciliation failed")
+      setVatReconciliation(data.reconciliation as VatReturnReconciliation)
+    } catch (err: any) {
+      setError(err?.message ?? "VAT reconciliation failed")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   useEffect(() => {
     if (tab === "cit" && !citView) void loadCit()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -196,6 +226,16 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
   const activeTurnover = useMemo(
     () => dataset.turnoverBases.filter((item) => item.status === "active"),
     [dataset.turnoverBases]
+  )
+  const confirmableWorkpapers = useMemo(
+    () =>
+      dataset.vatWorkpapers.filter(
+        (wp) =>
+          wp.status === "draft" &&
+          Number(wp.taxable_petroleum_supplies) > 0 &&
+          !wp.taxable_output_confirmed
+      ),
+    [dataset.vatWorkpapers]
   )
 
   const inputClass =
@@ -245,10 +285,10 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
             <div className="mt-4 overflow-x-auto">
               <table className="min-w-full text-left text-xs">
                 <thead className="text-gray-500 dark:text-gray-400">
-                  <tr><th className="py-2 pr-3">Period</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3 text-right">Taxable fuel</th><th className="py-2 pr-3 text-right">Exempt fuel</th><th className="py-2 pr-3 text-right">Zero-rated</th><th className="py-2 pr-3 text-right">Already recognised</th><th className="py-2 pr-3 text-right">Recoverable input</th><th className="py-2 pr-3 text-right">Non-deductible</th><th className="py-2 pr-3">Missing information</th><th className="py-2">Actions</th></tr>
+                  <tr><th className="py-2 pr-3">Period</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3 text-right">Taxable fuel</th><th className="py-2 pr-3 text-right">Exempt fuel</th><th className="py-2 pr-3 text-right">Zero-rated</th><th className="py-2 pr-3 text-right">Already recognised</th><th className="py-2 pr-3 text-right">Recoverable input</th><th className="py-2 pr-3 text-right">Non-deductible</th><th className="py-2 pr-3 text-right">Input variance</th><th className="py-2 pr-3">Output tax</th><th className="py-2 pr-3">Missing information</th><th className="py-2">Actions</th></tr>
                 </thead>
                 <tbody>
-                  {dataset.vatWorkpapers.length === 0 && <tr><td colSpan={10} className="py-6 text-center text-gray-500">No VAT workpapers yet.</td></tr>}
+                  {dataset.vatWorkpapers.length === 0 && <tr><td colSpan={12} className="py-6 text-center text-gray-500">No VAT workpapers yet.</td></tr>}
                   {dataset.vatWorkpapers.map((wp: VatWorkpaper) => (
                     <tr key={wp.id} className="border-t border-gray-100 dark:border-gray-700">
                       <td className="py-2 pr-3 whitespace-nowrap">{wp.period_start_date} → {wp.period_end_date}<div className="text-gray-400">v{wp.version}</div></td>
@@ -259,6 +299,17 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
                       <td className="py-2 pr-3 text-right">{formatAmount(wp.already_recognized_supplies)}</td>
                       <td className="py-2 pr-3 text-right">{formatAmount(wp.recoverable_input_tax)}</td>
                       <td className="py-2 pr-3 text-right">{formatAmount(wp.non_deductible_input_tax)}</td>
+                      <td className="py-2 pr-3 text-right">{formatAmount(
+                        Number(wp.input_difference_vat) + Number(wp.input_difference_nhil) +
+                        Number(wp.input_difference_getfund) + Number(wp.input_difference_covid)
+                      )}</td>
+                      <td className="py-2 pr-3 whitespace-nowrap">
+                        {wp.taxable_output_confirmed
+                          ? <span className="text-emerald-700 dark:text-emerald-300">Confirmed</span>
+                          : Number(wp.taxable_petroleum_supplies) > 0
+                            ? <span className="text-amber-700 dark:text-amber-300">Required</span>
+                            : "n/a"}
+                      </td>
                       <td className="py-2 pr-3 max-w-[240px]">{(wp.missing_info ?? []).map(String).join(" ") || "—"}</td>
                       <td className="py-2">
                         {wp.status === "draft" && <button className={buttonClass} disabled={busy} type="button" onClick={() => vatAction("approve_workpaper", { workpaper_id: wp.id })}>Approve</button>}
@@ -268,6 +319,73 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <section className={cardClass}>
+            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Output-tax confirmation</h2>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Taxable petroleum supplies may only be approved once the corresponding output tax is confirmed in the existing VAT ledger. This records a reference to that recognition; it never calculates or posts VAT.
+            </p>
+            {confirmableWorkpapers.length === 0 ? (
+              <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">No draft taxable workpaper requires confirmation.</p>
+            ) : (
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="lg:col-span-2">
+                  <label className={labelClass}>Workpaper</label>
+                  <select className={inputClass} value={outputConfirmForm.workpaper_id} onChange={(e) => setOutputConfirmForm({ ...outputConfirmForm, workpaper_id: e.target.value })}>
+                    <option value="">Select a draft workpaper</option>
+                    {confirmableWorkpapers.map((wp) => (
+                      <option key={wp.id} value={wp.id}>{wp.period_start_date} → {wp.period_end_date} v{wp.version}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass}>Recognised output-tax reference</label>
+                  <input className={inputClass} value={outputConfirmForm.recognized_reference} onChange={(e) => setOutputConfirmForm({ ...outputConfirmForm, recognized_reference: e.target.value })} />
+                </div>
+                <div>
+                  <label className={labelClass}>Evidence reference</label>
+                  <input className={inputClass} value={outputConfirmForm.evidence_reference} onChange={(e) => setOutputConfirmForm({ ...outputConfirmForm, evidence_reference: e.target.value })} />
+                </div>
+                <div className="lg:col-span-4">
+                  <button className={buttonClass} disabled={busy || !outputConfirmForm.workpaper_id} type="button" onClick={() => vatAction("confirm_output_tax", outputConfirmForm)}>Confirm output tax</button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className={cardClass}>
+            <h2 className="text-sm font-semibold text-gray-900 dark:text-white">VAT return reconciliation</h2>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              Compares the approved workpaper with the VAT return for the same period. Non-deductible input and excluded payment/reversal debits must be removed through the return&apos;s existing input adjustment before the return can be submitted.
+            </p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className={labelClass}>Period start</label>
+                <input type="date" className={inputClass} value={vatPeriod.period_start_date} onChange={(e) => setVatPeriod({ ...vatPeriod, period_start_date: e.target.value })} />
+              </div>
+              <div>
+                <label className={labelClass}>Period end</label>
+                <input type="date" className={inputClass} value={vatPeriod.period_end_date} onChange={(e) => setVatPeriod({ ...vatPeriod, period_end_date: e.target.value })} />
+              </div>
+              <div className="flex items-end">
+                <button className={secondaryButtonClass} disabled={busy} type="button" onClick={() => void loadVatReconciliation()}>Check reconciliation</button>
+              </div>
+            </div>
+            {vatReconciliation && (
+              <div className="mt-4 space-y-2 text-xs">
+                <p className={vatReconciliation.reconciled ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"}>
+                  {vatReconciliation.reconciled ? "Reconciled." : "Not reconciled."}
+                </p>
+                <p>Required input adjustment: {formatAmount(vatReconciliation.differences.required_input_adjustment)}; recorded: {formatAmount(vatReconciliation.vat_return?.input_adjustment ?? 0)}.</p>
+                <p>Input-tax difference: {formatAmount(vatReconciliation.differences.input_tax_difference)}; output-tax difference: {formatAmount(vatReconciliation.differences.output_tax_difference)}.</p>
+                {vatReconciliation.blocking_reasons.length > 0 && (
+                  <ul className="list-disc pl-5 text-rose-700 dark:text-rose-300">
+                    {vatReconciliation.blocking_reasons.map((reason, index) => <li key={index}>{reason}</li>)}
+                  </ul>
+                )}
+              </div>
+            )}
           </section>
 
           <section className={cardClass}>
@@ -470,16 +588,16 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
         <>
           <section className={cardClass}>
             <h2 className="text-sm font-semibold text-gray-900 dark:text-white">GSL configuration</h2>
-            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Approved rate, basis, category, frequency, rounding and CIT deductibility with an official-source reference.</p>
+            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Act 1095 applies the levy to profit before tax for Category A (Oil Marketing Companies) and it is not deductible for CIT. Rate, frequency, rounding and effective dates remain approved data with an official-source reference.</p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div><label className={labelClass}>Levy code</label><input className={inputClass} value={gslConfigForm.levy_code} onChange={(e) => setGslConfigForm({ ...gslConfigForm, levy_code: e.target.value })} /></div>
               <div><label className={labelClass}>Label</label><input className={inputClass} value={gslConfigForm.label} onChange={(e) => setGslConfigForm({ ...gslConfigForm, label: e.target.value })} /></div>
-              <div><label className={labelClass}>Basis</label><select className={inputClass} value={gslConfigForm.basis} onChange={(e) => setGslConfigForm({ ...gslConfigForm, basis: e.target.value })}><option value="accounting_profit">Accounting profit</option><option value="chargeable_income">Chargeable income</option><option value="turnover">Turnover</option></select></div>
+              <div><label className={labelClass}>Basis</label><input className={inputClass} value="Profit before tax" disabled readOnly /></div>
               <div><label className={labelClass}>Rate %</label><input className={inputClass} inputMode="decimal" value={gslConfigForm.rate_percent} onChange={(e) => setGslConfigForm({ ...gslConfigForm, rate_percent: e.target.value })} /></div>
-              <div><label className={labelClass}>Category</label><input className={inputClass} value={gslConfigForm.category} onChange={(e) => setGslConfigForm({ ...gslConfigForm, category: e.target.value })} /></div>
+              <div><label className={labelClass}>Category</label><input className={inputClass} value="A — Oil Marketing Company" disabled readOnly /></div>
               <div><label className={labelClass}>Frequency</label><select className={inputClass} value={gslConfigForm.frequency} onChange={(e) => setGslConfigForm({ ...gslConfigForm, frequency: e.target.value })}><option value="both">Quarterly and annual</option><option value="quarterly">Quarterly</option><option value="annual">Annual</option></select></div>
               <div><label className={labelClass}>Rounding scale</label><input className={inputClass} value={gslConfigForm.rounding_scale} onChange={(e) => setGslConfigForm({ ...gslConfigForm, rounding_scale: e.target.value })} /></div>
-              <div><label className={labelClass}>CIT deductible?</label><select className={inputClass} value={gslConfigForm.cit_deductible ? "yes" : "no"} onChange={(e) => setGslConfigForm({ ...gslConfigForm, cit_deductible: e.target.value === "yes" })}><option value="no">No — add back in CIT</option><option value="yes">Yes</option></select></div>
+              <div><label className={labelClass}>CIT deductible?</label><input className={inputClass} value="No — add back in CIT" disabled readOnly /></div>
               <div className="sm:col-span-2"><label className={labelClass}>Official source reference</label><input className={inputClass} value={gslConfigForm.official_source_reference} onChange={(e) => setGslConfigForm({ ...gslConfigForm, official_source_reference: e.target.value })} /></div>
               <div><label className={labelClass}>Effective from</label><input type="date" className={inputClass} value={gslConfigForm.effective_start_date} onChange={(e) => setGslConfigForm({ ...gslConfigForm, effective_start_date: e.target.value })} /></div>
               <div><label className={labelClass}>Effective to</label><input type="date" className={inputClass} value={gslConfigForm.effective_end_date} onChange={(e) => setGslConfigForm({ ...gslConfigForm, effective_end_date: e.target.value })} /></div>
@@ -621,7 +739,11 @@ export default function PetroleumTaxComplianceScreen({ businessId, dataset }: Pr
                   <tbody>
                     {citView.existing_cit.provisions.map((provision) => (
                       <tr key={provision.id} className="border-t border-gray-100 dark:border-gray-700">
-                        <td className="py-1 pr-2">{provision.period_start ?? "—"} → {provision.period_end ?? "—"}</td>
+                        <td className="py-1 pr-2">
+                          {provision.period_start
+                            ? `${provision.period_start} → ${provision.period_end ?? "—"}`
+                            : `${provision.period_label} (legacy)`}
+                        </td>
                         <td className="py-1 pr-2">{provision.provision_type}</td>
                         <td className="py-1 pr-2 text-right">{formatAmount(provision.chargeable_income)}</td>
                         <td className="py-1 pr-2 text-right">{formatAmount(provision.cit_amount)}</td>

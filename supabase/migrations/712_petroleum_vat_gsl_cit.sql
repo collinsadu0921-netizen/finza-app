@@ -252,6 +252,33 @@ CREATE TABLE IF NOT EXISTS public.petroleum_vat_workpapers (
   existing_vat_output_tax NUMERIC(18,2) NOT NULL DEFAULT 0,
   existing_vat_input_tax NUMERIC(18,2) NOT NULL DEFAULT 0,
   unclassified_input_tax NUMERIC(18,2) NOT NULL DEFAULT 0,
+  -- Component-level reconciliation to actual input-tax source documents
+  -- (bills/expenses). Payments, settlements and reversals are reported in
+  -- excluded_input_tax, never treated as recoverable input tax.
+  source_input_vat NUMERIC(18,2) NOT NULL DEFAULT 0,
+  source_input_nhil NUMERIC(18,2) NOT NULL DEFAULT 0,
+  source_input_getfund NUMERIC(18,2) NOT NULL DEFAULT 0,
+  source_input_covid NUMERIC(18,2) NOT NULL DEFAULT 0,
+  excluded_input_tax NUMERIC(18,2) NOT NULL DEFAULT 0,
+  input_difference_vat NUMERIC(18,2) NOT NULL DEFAULT 0,
+  input_difference_nhil NUMERIC(18,2) NOT NULL DEFAULT 0,
+  input_difference_getfund NUMERIC(18,2) NOT NULL DEFAULT 0,
+  input_difference_covid NUMERIC(18,2) NOT NULL DEFAULT 0,
+  -- Taxable petroleum supplies may only be approved once the corresponding
+  -- output tax is confirmed in the existing VAT ledger with evidence.
+  taxable_output_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+  taxable_output_reference TEXT
+    CHECK (taxable_output_reference IS NULL
+      OR length(BTRIM(taxable_output_reference)) BETWEEN 1 AND 200),
+  taxable_output_evidence_reference TEXT
+    CHECK (taxable_output_evidence_reference IS NULL
+      OR length(BTRIM(taxable_output_evidence_reference)) BETWEEN 1 AND 200),
+  taxable_output_confirmed_by UUID REFERENCES auth.users(id),
+  taxable_output_confirmed_at TIMESTAMPTZ,
+  -- Hash of every Stage 08 and ledger source used to build the workpaper.
+  -- Revalidated on approval and return reconciliation so stale figures can
+  -- never appear current.
+  source_fingerprint TEXT NOT NULL,
   snapshot JSONB NOT NULL CHECK (jsonb_typeof(snapshot) = 'object'),
   missing_info JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(missing_info) = 'array'),
   calculation_hash TEXT NOT NULL,
@@ -265,6 +292,11 @@ CREATE TABLE IF NOT EXISTS public.petroleum_vat_workpapers (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT petroleum_vat_workpapers_period_check
     CHECK (period_end_date >= period_start_date),
+  CONSTRAINT petroleum_vat_workpapers_output_confirmation_check CHECK (
+    taxable_output_confirmed = FALSE
+    OR (taxable_output_reference IS NOT NULL
+        AND taxable_output_evidence_reference IS NOT NULL)
+  ),
   CONSTRAINT petroleum_vat_workpapers_key
     UNIQUE (business_id, period_start_date, period_end_date, version)
 );
@@ -284,15 +316,19 @@ CREATE TABLE IF NOT EXISTS public.petroleum_gsl_configs (
   levy_code TEXT NOT NULL
     CHECK (levy_code ~ '^[A-Z0-9][A-Z0-9_-]{1,31}$'),
   label TEXT NOT NULL CHECK (length(BTRIM(label)) BETWEEN 1 AND 120),
-  basis TEXT NOT NULL CHECK (basis IN ('accounting_profit', 'chargeable_income', 'turnover')),
+  -- Act 1095 applies the levy to profit before tax for the categories in its
+  -- Schedule. Oil Marketing Companies are Category A; the levy is not an
+  -- allowable CIT deduction. The rate itself remains approved configuration.
+  basis TEXT NOT NULL DEFAULT 'accounting_profit'
+    CHECK (basis = 'accounting_profit'),
   rate_percent NUMERIC(9,4) NOT NULL CHECK (rate_percent > 0 AND rate_percent <= 100),
-  category TEXT NOT NULL CHECK (length(BTRIM(category)) BETWEEN 1 AND 120),
+  category TEXT NOT NULL DEFAULT 'A' CHECK (BTRIM(category) = 'A'),
   frequency TEXT NOT NULL CHECK (frequency IN ('quarterly', 'annual', 'both')),
   rounding_scale SMALLINT NOT NULL DEFAULT 2 CHECK (rounding_scale BETWEEN 0 AND 6),
   rounding_method TEXT NOT NULL DEFAULT 'half_up' CHECK (rounding_method = 'half_up'),
   official_source_reference TEXT NOT NULL
     CHECK (length(BTRIM(official_source_reference)) BETWEEN 1 AND 300),
-  cit_deductible BOOLEAN NOT NULL DEFAULT FALSE,
+  cit_deductible BOOLEAN NOT NULL DEFAULT FALSE CHECK (cit_deductible = FALSE),
   version INTEGER NOT NULL CHECK (version >= 1),
   effective_start_date DATE NOT NULL,
   effective_end_date DATE NOT NULL CHECK (effective_end_date >= effective_start_date),
@@ -317,7 +353,7 @@ CREATE TABLE IF NOT EXISTS public.petroleum_gsl_configs (
 );
 
 COMMENT ON TABLE public.petroleum_gsl_configs IS
-  'Tenant-approved, effective-dated Growth and Sustainability Levy configuration. Rate, basis, category, frequency, rounding and CIT deductibility are approved data with an official-source reference; no rate or deadline is hardcoded.';
+  'Tenant-approved, effective-dated Growth and Sustainability Levy configuration. Only the verified OMC basis (profit before tax), Category A and non-CIT-deductible treatment are accepted. Rate, frequency, rounding and effective dates remain approved data with an official-source reference; no rate or deadline is hardcoded.';
 
 DROP TRIGGER IF EXISTS petroleum_gsl_configs_updated_at ON public.petroleum_gsl_configs;
 CREATE TRIGGER petroleum_gsl_configs_updated_at
@@ -1009,6 +1045,130 @@ GRANT EXECUTE ON FUNCTION public.approve_petroleum_vat_apportionment_config(UUID
 
 
 -- ----------------------------------------------------------------------------
+-- 6b) Deterministic source fingerprint
+-- ----------------------------------------------------------------------------
+-- Covers both Stage 08 source rows and the existing ledger figures the
+-- workpaper reads. Approval and return reconciliation recompute it, so source
+-- changes outside the Stage 08 tables cannot leave stale figures current.
+CREATE OR REPLACE FUNCTION public.finza_petroleum_vat_source_fingerprint(
+  p_business_id UUID,
+  p_period_start_date DATE,
+  p_period_end_date DATE
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+  v_config JSONB;
+  v_turnover JSONB;
+  v_classifications JSONB;
+  v_overrides JSONB;
+  v_allocations JSONB;
+  v_sales JSONB;
+  v_ledger JSONB;
+BEGIN
+  SELECT to_jsonb(c) - 'created_at' - 'updated_at' - 'approved_at'
+  INTO v_config
+  FROM public.petroleum_vat_apportionment_configs c
+  WHERE c.business_id = p_business_id
+    AND c.status = 'approved'
+    AND p_period_start_date >= c.effective_start_date
+    AND p_period_end_date <= c.effective_end_date
+  ORDER BY c.version DESC LIMIT 1;
+
+  SELECT to_jsonb(t) - 'created_at'
+  INTO v_turnover
+  FROM public.petroleum_vat_turnover_bases t
+  WHERE t.business_id = p_business_id
+    AND t.period_start_date = p_period_start_date
+    AND t.period_end_date = p_period_end_date
+    AND t.status = 'active'
+  ORDER BY t.version DESC LIMIT 1;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(c) - 'created_at' - 'updated_at' - 'approved_at'
+                            ORDER BY c.id), '[]'::jsonb)
+  INTO v_classifications
+  FROM public.petroleum_vat_product_classifications c
+  WHERE c.business_id = p_business_id
+    AND c.status = 'approved'
+    AND c.product_id IN (
+      SELECT l.product_id
+      FROM public.petroleum_sales_batch_lines l
+      JOIN public.petroleum_sales_batches b ON b.id = l.batch_id
+      WHERE b.business_id = p_business_id
+        AND b.status = 'accepted'
+        AND b.business_date BETWEEN p_period_start_date AND p_period_end_date
+    )
+    AND c.effective_start_date <= p_period_end_date
+    AND c.effective_end_date >= p_period_start_date;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(o) - 'created_at' - 'updated_at'
+                            ORDER BY o.batch_id), '[]'::jsonb)
+  INTO v_overrides
+  FROM public.petroleum_vat_supply_overrides o
+  JOIN public.petroleum_sales_batches b ON b.id = o.batch_id
+  WHERE o.business_id = p_business_id
+    AND b.business_date BETWEEN p_period_start_date AND p_period_end_date;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(a) - 'created_at' ORDER BY a.id), '[]'::jsonb)
+  INTO v_allocations
+  FROM public.petroleum_vat_input_allocations a
+  WHERE a.business_id = p_business_id
+    AND a.period_start_date = p_period_start_date
+    AND a.period_end_date = p_period_end_date
+    AND a.status = 'active';
+
+  SELECT jsonb_build_object(
+    'line_count', COUNT(l.id),
+    'net_sales', COALESCE(SUM(l.net_sales), 0),
+    'line_digest', md5(COALESCE(string_agg(
+      l.id::text || ':' || l.product_id::text || ':' || l.net_sales::text,
+      '|' ORDER BY l.id), ''))
+  )
+  INTO v_sales
+  FROM public.petroleum_sales_batch_lines l
+  JOIN public.petroleum_sales_batches b ON b.id = l.batch_id
+  WHERE b.business_id = p_business_id
+    AND b.status = 'accepted'
+    AND b.business_date BETWEEN p_period_start_date AND p_period_end_date;
+
+  SELECT jsonb_build_object(
+    'output_tax', COALESCE(SUM(jl.credit), 0),
+    'all_input_debits', COALESCE(SUM(jl.debit), 0),
+    'source_input_debits', COALESCE(SUM(
+      CASE WHEN je.reference_type IN ('bill', 'expense') THEN jl.debit ELSE 0 END
+    ), 0)
+  )
+  INTO v_ledger
+  FROM public.journal_entry_lines jl
+  JOIN public.journal_entries je ON je.id = jl.journal_entry_id
+  JOIN public.accounts a ON a.id = jl.account_id
+  JOIN public.chart_of_accounts_control_map m
+    ON m.business_id = p_business_id AND m.account_code = a.code
+  WHERE je.business_id = p_business_id
+    AND je.date BETWEEN p_period_start_date AND p_period_end_date
+    AND m.control_key IN ('VAT_PAYABLE', 'NHIL_PAYABLE', 'GETFUND_PAYABLE', 'COVID_PAYABLE');
+
+  RETURN md5(jsonb_build_object(
+    'config', v_config,
+    'turnover', v_turnover,
+    'classifications', v_classifications,
+    'overrides', v_overrides,
+    'allocations', v_allocations,
+    'sales', v_sales,
+    'ledger', v_ledger
+  )::text);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.finza_petroleum_vat_source_fingerprint(UUID, DATE, DATE) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.finza_petroleum_vat_source_fingerprint(UUID, DATE, DATE) TO service_role;
+
+
+-- ----------------------------------------------------------------------------
 -- 7) VAT workpaper builder and approval (no posting)
 -- ----------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.build_petroleum_vat_workpaper(
@@ -1037,6 +1197,21 @@ DECLARE
   v_existing_output_tax NUMERIC(18,2) := 0;
   v_existing_input_tax NUMERIC(18,2) := 0;
   v_tax_control_codes TEXT[];
+  v_source_vat NUMERIC(18,2) := 0;
+  v_source_nhil NUMERIC(18,2) := 0;
+  v_source_getfund NUMERIC(18,2) := 0;
+  v_source_covid NUMERIC(18,2) := 0;
+  v_ledger_debit_vat NUMERIC(18,2) := 0;
+  v_ledger_debit_nhil NUMERIC(18,2) := 0;
+  v_ledger_debit_getfund NUMERIC(18,2) := 0;
+  v_ledger_debit_covid NUMERIC(18,2) := 0;
+  v_diff_vat NUMERIC(18,2) := 0;
+  v_diff_nhil NUMERIC(18,2) := 0;
+  v_diff_getfund NUMERIC(18,2) := 0;
+  v_diff_covid NUMERIC(18,2) := 0;
+  v_covid_applicable BOOLEAN := FALSE;
+  v_excluded_input_tax NUMERIC(18,2) := 0;
+  v_fingerprint TEXT;
   v_total_allocated NUMERIC(18,2) := 0;
   v_direct_taxable NUMERIC(18,2) := 0;
   v_direct_exempt NUMERIC(18,2) := 0;
@@ -1130,7 +1305,7 @@ BEGIN
   END IF;
   IF v_taxable_petroleum > 0 THEN
     v_warnings := v_warnings || to_jsonb(
-      'Taxable petroleum supplies are reported as a base only. Any output tax must be recognised through the existing Finza invoice/VAT process; this workpaper does not calculate or post it.'::text);
+      'Taxable petroleum supplies are reported as a base only. Confirm that the corresponding output tax is already recognised in the existing VAT ledger (with a source and evidence reference) before approval; this workpaper never calculates or posts output VAT.'::text);
   END IF;
 
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1160,14 +1335,59 @@ BEGIN
     v_missing := v_missing || to_jsonb(
       'VAT/NHIL/GETFund/COVID control-account mappings are missing; the existing VAT ledger cannot be reconciled.'::text);
   ELSE
-    SELECT COALESCE(SUM(jl.credit), 0), COALESCE(SUM(jl.debit), 0)
-    INTO v_existing_output_tax, v_existing_input_tax
+    SELECT
+      COALESCE(SUM(jl.credit), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'VAT_PAYABLE' THEN jl.debit ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'NHIL_PAYABLE' THEN jl.debit ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'GETFUND_PAYABLE' THEN jl.debit ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'COVID_PAYABLE' THEN jl.debit ELSE 0 END), 0)
+    INTO v_existing_output_tax, v_ledger_debit_vat, v_ledger_debit_nhil,
+         v_ledger_debit_getfund, v_ledger_debit_covid
     FROM public.journal_entry_lines jl
     JOIN public.journal_entries je ON je.id = jl.journal_entry_id
     JOIN public.accounts a ON a.id = jl.account_id
+    JOIN public.chart_of_accounts_control_map m
+      ON m.business_id = p_business_id AND m.account_code = a.code
     WHERE je.business_id = p_business_id
       AND je.date BETWEEN p_period_start_date AND p_period_end_date
-      AND a.code = ANY (v_tax_control_codes);
+      AND m.control_key IN ('VAT_PAYABLE', 'NHIL_PAYABLE', 'GETFUND_PAYABLE', 'COVID_PAYABLE');
+
+    v_existing_input_tax := v_ledger_debit_vat + v_ledger_debit_nhil
+      + v_ledger_debit_getfund + v_ledger_debit_covid;
+
+    -- Eligible input-tax debits come only from actual source documents
+    -- (supplier bills and expenses). Payments, settlements, reversals and
+    -- unrelated journals are excluded and reported separately.
+    SELECT
+      COALESCE(SUM(CASE WHEN m.control_key = 'VAT_PAYABLE' THEN jl.debit ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'NHIL_PAYABLE' THEN jl.debit ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'GETFUND_PAYABLE' THEN jl.debit ELSE 0 END), 0),
+      COALESCE(SUM(CASE WHEN m.control_key = 'COVID_PAYABLE' THEN jl.debit ELSE 0 END), 0)
+    INTO v_source_vat, v_source_nhil, v_source_getfund, v_source_covid
+    FROM public.journal_entry_lines jl
+    JOIN public.journal_entries je ON je.id = jl.journal_entry_id
+    JOIN public.accounts a ON a.id = jl.account_id
+    JOIN public.chart_of_accounts_control_map m
+      ON m.business_id = p_business_id AND m.account_code = a.code
+    WHERE je.business_id = p_business_id
+      AND je.date BETWEEN p_period_start_date AND p_period_end_date
+      AND je.reference_type IN ('bill', 'expense')
+      AND m.control_key IN ('VAT_PAYABLE', 'NHIL_PAYABLE', 'GETFUND_PAYABLE', 'COVID_PAYABLE');
+
+    -- Reuse the existing ledger extractor's statutory COVID window rather than
+    -- duplicating an effective date in Stage 08.
+    SELECT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(public.extract_tax_return_from_ledger(
+        p_business_id, p_period_start_date, p_period_end_date)) AS e
+      WHERE e->>'tax_code' = 'COVID'
+    ) INTO v_covid_applicable;
+    IF NOT v_covid_applicable THEN
+      v_source_covid := 0;
+    END IF;
+
+    v_excluded_input_tax := ROUND(v_existing_input_tax
+      - (v_source_vat + v_source_nhil + v_source_getfund + v_source_covid), 2);
   END IF;
 
   SELECT
@@ -1200,12 +1420,42 @@ BEGIN
     AND a.period_end_date = p_period_end_date
     AND a.status = 'active';
 
-  v_unclassified := ROUND(v_existing_input_tax - (v_direct_taxable + v_direct_exempt + v_common), 2);
-  IF ABS(v_unclassified) > 0.01 THEN
+  v_diff_vat := ROUND(
+    (v_direct_taxable_vat + v_direct_exempt_vat + v_common_vat) - v_source_vat, 2);
+  v_diff_nhil := ROUND(
+    (v_direct_taxable_nhil + v_direct_exempt_nhil + v_common_nhil) - v_source_nhil, 2);
+  v_diff_getfund := ROUND(
+    (v_direct_taxable_getfund + v_direct_exempt_getfund + v_common_getfund) - v_source_getfund, 2);
+  v_diff_covid := ROUND(
+    (v_direct_taxable_covid + v_direct_exempt_covid + v_common_covid) - v_source_covid, 2);
+
+  IF ABS(v_diff_vat) > 0.01 THEN
     v_missing := v_missing || to_jsonb(format(
-      'Input tax of %s is not covered by explicit source allocations; classify every input-tax source before approval.',
-      v_unclassified));
+      'Input VAT differs by %s from the eligible bill/expense source debits; classify every eligible input VAT source before approval.',
+      v_diff_vat));
   END IF;
+  IF ABS(v_diff_nhil) > 0.01 THEN
+    v_missing := v_missing || to_jsonb(format(
+      'Input NHIL differs by %s from the eligible bill/expense source debits; classify every eligible input NHIL source before approval.',
+      v_diff_nhil));
+  END IF;
+  IF ABS(v_diff_getfund) > 0.01 THEN
+    v_missing := v_missing || to_jsonb(format(
+      'Input GETFund differs by %s from the eligible bill/expense source debits; classify every eligible input GETFund source before approval.',
+      v_diff_getfund));
+  END IF;
+  IF NOT v_covid_applicable AND (
+       v_direct_taxable_covid + v_direct_exempt_covid + v_common_covid) > 0 THEN
+    v_missing := v_missing || to_jsonb(
+      'COVID levy input tax is not applicable to this period but an allocation records it.'::text);
+  ELSIF v_covid_applicable AND ABS(v_diff_covid) > 0.01 THEN
+    v_missing := v_missing || to_jsonb(format(
+      'Input COVID levy differs by %s from the eligible bill/expense source debits; classify every eligible source before approval.',
+      v_diff_covid));
+  END IF;
+
+  v_unclassified := ROUND(
+    (v_source_vat + v_source_nhil + v_source_getfund + v_source_covid) - v_total_allocated, 2);
 
   IF v_turnover.id IS NOT NULL
      AND (v_turnover.taxable_turnover + v_turnover.exempt_turnover) > 0 THEN
@@ -1219,10 +1469,10 @@ BEGIN
   IF v_ratio IS NULL THEN
     v_factor := 0;
   ELSIF v_config.full_recovery_threshold_percent IS NOT NULL
-        AND v_ratio >= v_config.full_recovery_threshold_percent THEN
+        AND v_ratio > v_config.full_recovery_threshold_percent THEN
     v_factor := 1;
   ELSIF v_config.no_recovery_threshold_percent IS NOT NULL
-        AND v_ratio <= v_config.no_recovery_threshold_percent THEN
+        AND v_ratio < v_config.no_recovery_threshold_percent THEN
     v_factor := 0;
   ELSIF v_common <= v_config.common_input_de_minimis THEN
     v_factor := 1;
@@ -1245,6 +1495,8 @@ BEGIN
     FOR UPDATE;
   v_version := COALESCE(v_prior.version, 0) + 1;
   v_status := CASE WHEN jsonb_array_length(v_missing) > 0 THEN 'incomplete' ELSE 'draft' END;
+  v_fingerprint := public.finza_petroleum_vat_source_fingerprint(
+    p_business_id, p_period_start_date, p_period_end_date);
 
   v_snapshot := jsonb_build_object(
     'schema_version', 1,
@@ -1282,12 +1534,37 @@ BEGIN
       'recoverable_common', v_recoverable_common,
       'recoverable_total', v_direct_taxable + v_recoverable_common,
       'non_deductible_total', v_non_deductible,
-      'unclassified', v_unclassified
+      'unclassified', v_unclassified,
+      'source_components', jsonb_build_object(
+        'vat', v_source_vat,
+        'nhil', v_source_nhil,
+        'getfund', v_source_getfund,
+        'covid', v_source_covid
+      ),
+      'component_differences', jsonb_build_object(
+        'vat', v_diff_vat,
+        'nhil', v_diff_nhil,
+        'getfund', v_diff_getfund,
+        'covid', v_diff_covid
+      ),
+      'excluded_debits', v_excluded_input_tax,
+      'covid_applicable', v_covid_applicable
     ),
     'existing_vat_ledger', jsonb_build_object(
       'output_tax', v_existing_output_tax,
-      'input_tax', v_existing_input_tax
+      'input_tax', v_existing_input_tax,
+      'input_debits', jsonb_build_object(
+        'vat', v_ledger_debit_vat,
+        'nhil', v_ledger_debit_nhil,
+        'getfund', v_ledger_debit_getfund,
+        'covid', v_ledger_debit_covid
+      )
     ),
+    'taxable_output', jsonb_build_object(
+      'confirmed', FALSE,
+      'existing_output_tax', v_existing_output_tax
+    ),
+    'source_fingerprint', v_fingerprint,
     'ratio_percent', v_ratio,
     'recovery_factor', v_factor,
     'missing_info', v_missing,
@@ -1307,6 +1584,11 @@ BEGIN
     recoverable_vat, recoverable_nhil, recoverable_getfund, recoverable_covid,
     non_deductible_vat, non_deductible_nhil, non_deductible_getfund, non_deductible_covid,
     existing_vat_output_tax, existing_vat_input_tax, unclassified_input_tax,
+    source_input_vat, source_input_nhil, source_input_getfund, source_input_covid,
+    excluded_input_tax,
+    input_difference_vat, input_difference_nhil,
+    input_difference_getfund, input_difference_covid,
+    source_fingerprint,
     snapshot, missing_info, calculation_hash, prepared_by, supersedes_workpaper_id
   ) VALUES (
     p_business_id, p_period_start_date, p_period_end_date, v_version, v_status,
@@ -1323,6 +1605,10 @@ BEGIN
     v_direct_exempt_getfund + v_common_getfund - v_recoverable_getfund,
     v_direct_exempt_covid + v_common_covid - v_recoverable_covid,
     v_existing_output_tax, v_existing_input_tax, v_unclassified,
+    v_source_vat, v_source_nhil, v_source_getfund, v_source_covid,
+    v_excluded_input_tax,
+    v_diff_vat, v_diff_nhil, v_diff_getfund, v_diff_covid,
+    v_fingerprint,
     v_snapshot, v_missing, md5(v_snapshot::text), p_prepared_by,
     CASE WHEN v_prior.status = 'approved' THEN v_prior.id ELSE NULL END
   ) RETURNING * INTO v_workpaper;
@@ -1357,36 +1643,27 @@ BEGIN
     RAISE EXCEPTION 'PETROLEUM_SELF_APPROVAL_NOT_ALLOWED: the approver must differ from the preparer';
   END IF;
 
-  IF EXISTS (
-    SELECT 1 FROM public.petroleum_vat_input_allocations a
-    WHERE a.business_id = v_row.business_id
-      AND a.period_start_date = v_row.period_start_date
-      AND a.period_end_date = v_row.period_end_date
-      AND a.created_at > v_row.prepared_at
-  ) OR EXISTS (
-    SELECT 1 FROM public.petroleum_vat_turnover_bases t
-    WHERE t.business_id = v_row.business_id
-      AND t.period_start_date = v_row.period_start_date
-      AND t.period_end_date = v_row.period_end_date
-      AND t.created_at > v_row.prepared_at
-  ) OR EXISTS (
-    SELECT 1 FROM public.petroleum_vat_supply_overrides o
-    JOIN public.petroleum_sales_batches b ON b.id = o.batch_id
-    WHERE o.business_id = v_row.business_id
-      AND b.business_date BETWEEN v_row.period_start_date AND v_row.period_end_date
-      AND o.updated_at > v_row.prepared_at
-  ) OR EXISTS (
-    SELECT 1 FROM public.petroleum_vat_product_classifications c
-    WHERE c.business_id = v_row.business_id
-      AND c.effective_start_date <= v_row.period_end_date
-      AND c.effective_end_date >= v_row.period_start_date
-      AND c.updated_at > v_row.prepared_at
-  ) OR NOT EXISTS (
+  IF v_row.source_fingerprint IS NULL
+     OR v_row.source_fingerprint <> public.finza_petroleum_vat_source_fingerprint(
+          v_row.business_id, v_row.period_start_date, v_row.period_end_date) THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_WORKPAPER_STALE: underlying VAT source data or ledger figures changed; rebuild the workpaper';
+  END IF;
+
+  IF v_row.taxable_petroleum_supplies > 0 THEN
+    IF v_row.existing_vat_output_tax <= 0 THEN
+      RAISE EXCEPTION 'PETROLEUM_VAT_OUTPUT_UNRECOGNIZED: taxable petroleum supplies exist but no output tax is recorded in the existing VAT ledger for this period; post/recognise the output VAT through the existing Finza process first';
+    END IF;
+    IF v_row.taxable_output_confirmed = FALSE THEN
+      RAISE EXCEPTION 'PETROLEUM_VAT_OUTPUT_CONFIRMATION_REQUIRED: confirm the existing output tax with a source and evidence reference before approval';
+    END IF;
+  END IF;
+
+  IF NOT EXISTS (
     SELECT 1 FROM public.petroleum_vat_apportionment_configs c
     WHERE c.id = v_row.config_id AND c.status = 'approved'
       AND c.version = v_row.config_version
   ) THEN
-    RAISE EXCEPTION 'PETROLEUM_VAT_WORKPAPER_STALE: underlying VAT classification, turnover or allocation data changed; rebuild the workpaper';
+    RAISE EXCEPTION 'PETROLEUM_VAT_WORKPAPER_STALE: the approved apportionment configuration is no longer current; rebuild the workpaper';
   END IF;
 
   UPDATE public.petroleum_vat_workpapers w
@@ -1406,6 +1683,73 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.confirm_petroleum_vat_output_tax(
+  p_workpaper_id UUID DEFAULT NULL,
+  p_recognized_reference TEXT DEFAULT NULL,
+  p_evidence_reference TEXT DEFAULT NULL,
+  p_confirmed_by UUID DEFAULT NULL
+)
+RETURNS TABLE (workpaper_id UUID, status TEXT)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+  v_row public.petroleum_vat_workpapers%ROWTYPE;
+BEGIN
+  SELECT * INTO v_row FROM public.petroleum_vat_workpapers w
+    WHERE w.id = p_workpaper_id FOR UPDATE;
+  IF v_row.id IS NULL THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_WORKPAPER_NOT_FOUND: workpaper not found';
+  END IF;
+  PERFORM public.finza_assert_petroleum_compliance_actor(
+    v_row.business_id, p_confirmed_by, 'confirm petroleum VAT output tax');
+  IF v_row.status <> 'draft' THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_WORKPAPER_STATUS_INVALID: output tax can only be confirmed on a draft workpaper (status: %)', v_row.status;
+  END IF;
+  IF v_row.taxable_petroleum_supplies <= 0 THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_OUTPUT_CONFIRMATION_NOT_REQUIRED: this workpaper has no taxable petroleum supplies';
+  END IF;
+  IF v_row.existing_vat_output_tax <= 0 THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_OUTPUT_UNRECOGNIZED: no output tax is recorded in the existing VAT ledger for this period; recognise it through the existing Finza invoice/VAT process first';
+  END IF;
+  IF p_recognized_reference IS NULL OR length(BTRIM(p_recognized_reference)) NOT BETWEEN 1 AND 200
+     OR p_evidence_reference IS NULL OR length(BTRIM(p_evidence_reference)) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_OUTPUT_CONFIRMATION_REQUIRED: a source reference and evidence reference are required';
+  END IF;
+  IF v_row.source_fingerprint IS NULL
+     OR v_row.source_fingerprint <> public.finza_petroleum_vat_source_fingerprint(
+          v_row.business_id, v_row.period_start_date, v_row.period_end_date) THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_WORKPAPER_STALE: underlying VAT source data or ledger figures changed; rebuild the workpaper before confirming output tax';
+  END IF;
+
+  UPDATE public.petroleum_vat_workpapers w
+    SET taxable_output_confirmed = TRUE,
+        taxable_output_reference = BTRIM(p_recognized_reference),
+        taxable_output_evidence_reference = BTRIM(p_evidence_reference),
+        taxable_output_confirmed_by = p_confirmed_by,
+        taxable_output_confirmed_at = NOW(),
+        snapshot = jsonb_set(
+          w.snapshot,
+          '{taxable_output}',
+          jsonb_build_object(
+            'confirmed', TRUE,
+            'reference', BTRIM(p_recognized_reference),
+            'evidence_reference', BTRIM(p_evidence_reference),
+            'confirmed_by', p_confirmed_by,
+            'confirmed_at', NOW(),
+            'existing_output_tax', w.existing_vat_output_tax
+          ),
+          TRUE)
+    WHERE w.id = p_workpaper_id
+    RETURNING * INTO v_row;
+
+  RETURN QUERY SELECT v_row.id, v_row.status;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.confirm_petroleum_vat_output_tax(UUID, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.confirm_petroleum_vat_output_tax(UUID, TEXT, TEXT, UUID) TO service_role;
 REVOKE ALL ON FUNCTION public.build_petroleum_vat_workpaper(UUID, DATE, DATE, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_vat_workpaper(UUID, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.build_petroleum_vat_workpaper(UUID, DATE, DATE, UUID) TO service_role;
@@ -1446,8 +1790,14 @@ BEGIN
     IF p_levy_code IS NULL OR p_levy_code !~ '^[A-Z0-9][A-Z0-9_-]{1,31}$' THEN
       RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: a valid levy code is required';
     END IF;
-    IF p_basis NOT IN ('accounting_profit', 'chargeable_income', 'turnover') THEN
-      RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: unsupported calculation basis';
+    IF p_basis IS DISTINCT FROM 'accounting_profit' THEN
+      RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: the Growth and Sustainability Levy applies to profit before tax for an OMC; only the accounting_profit basis is supported';
+    END IF;
+    IF p_category IS NULL OR BTRIM(p_category) <> 'A' THEN
+      RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: Oil Marketing Companies fall under Category A; other categories are not supported';
+    END IF;
+    IF COALESCE(p_cit_deductible, FALSE) = TRUE THEN
+      RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: the Growth and Sustainability Levy is not an allowable CIT deduction';
     END IF;
     IF p_rate_percent IS NULL OR p_rate_percent <= 0 OR p_rate_percent > 100 THEN
       RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: an approved rate is required';
@@ -1496,6 +1846,15 @@ BEGIN
   END IF;
   PERFORM public.finza_assert_petroleum_compliance_actor(
     v_row.business_id, p_actor, 'configure the Growth and Sustainability Levy');
+  IF p_basis IS DISTINCT FROM 'accounting_profit' THEN
+    RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: the Growth and Sustainability Levy applies to profit before tax for an OMC; only the accounting_profit basis is supported';
+  END IF;
+  IF p_category IS NULL OR BTRIM(p_category) <> 'A' THEN
+    RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: Oil Marketing Companies fall under Category A; other categories are not supported';
+  END IF;
+  IF COALESCE(p_cit_deductible, FALSE) = TRUE THEN
+    RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: the Growth and Sustainability Levy is not an allowable CIT deduction';
+  END IF;
 
   UPDATE public.petroleum_gsl_configs c
     SET label = BTRIM(p_label),
@@ -1774,10 +2133,10 @@ BEGIN
     v_config.rounding_scale);
   v_outstanding := ROUND(v_provision - v_prior_quarterly - v_payments, 2);
 
-  IF v_config.basis <> 'accounting_profit' THEN
-    v_warnings := v_warnings || to_jsonb(format(
-      'The approved GSL basis is %s. Confirm the supplied basis matches the legal calculation basis before approval.',
-      v_config.basis));
+  IF v_config.basis <> 'accounting_profit'
+     OR BTRIM(v_config.category) <> 'A'
+     OR v_config.cit_deductible = TRUE THEN
+    RAISE EXCEPTION 'PETROLEUM_GSL_CONFIG_INVALID: the approved configuration is not a supported OMC Growth and Sustainability Levy basis';
   END IF;
 
   SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1969,6 +2328,9 @@ BEGIN
          COALESCE(jsonb_agg(jsonb_build_object(
            'id', p.id,
            'provision_type', p.provision_type,
+           'period_label', p.period_label,
+           'fiscal_year', p.fiscal_year,
+           'quarter', p.quarter,
            'period_start', p.period_start,
            'period_end', p.period_end,
            'chargeable_income', p.chargeable_income,
@@ -1978,16 +2340,30 @@ BEGIN
   INTO v_existing_cit, v_cit_rows
   FROM public.cit_provisions p
   WHERE p.business_id = p_business_id
-    AND p.period_start >= v_start
-    AND p.period_start <= v_end;
+    AND (
+      (p.period_start IS NOT NULL
+        AND p.period_start >= v_start AND p.period_start <= v_end)
+      OR (p.period_start IS NULL AND (
+        p.fiscal_year = p_fiscal_year
+        OR (p.fiscal_year IS NULL
+            AND p.period_label LIKE '%' || p_fiscal_year::text || '%')
+      ))
+    );
 
   SELECT COALESCE(SUM(CASE WHEN a.adjustment_type = 'add_back' THEN a.amount ELSE -a.amount END), 0)
   INTO v_cit_adjustments
   FROM public.cit_adjustments a
   JOIN public.cit_provisions p ON p.id = a.provision_id
   WHERE p.business_id = p_business_id
-    AND p.period_start >= v_start
-    AND p.period_start <= v_end;
+    AND (
+      (p.period_start IS NOT NULL
+        AND p.period_start >= v_start AND p.period_start <= v_end)
+      OR (p.period_start IS NULL AND (
+        p.fiscal_year = p_fiscal_year
+        OR (p.fiscal_year IS NULL
+            AND p.period_label LIKE '%' || p_fiscal_year::text || '%')
+      ))
+    );
 
   SELECT EXISTS (
     SELECT 1 FROM public.petroleum_gsl_workpapers w
@@ -2067,6 +2443,226 @@ $$;
 REVOKE ALL ON FUNCTION public.get_petroleum_cit_integration(UUID, INTEGER, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_petroleum_cit_integration(UUID, INTEGER, UUID) TO service_role;
 
+
+-- ----------------------------------------------------------------------------
+-- 10b) VAT workpaper-to-return reconciliation (read-only)
+-- ----------------------------------------------------------------------------
+-- Uses the existing vat_returns.input_adjustment mechanism. The required
+-- adjustment is the difference between the approved workpaper's recoverable
+-- input tax and the return's ledger-derived input tax, so non-deductible input
+-- and excluded payment/reversal debits are removed explicitly rather than
+-- silently changing the return engine.
+CREATE OR REPLACE FUNCTION public.get_petroleum_vat_return_reconciliation(
+  p_business_id UUID DEFAULT NULL,
+  p_period_start_date DATE DEFAULT NULL,
+  p_period_end_date DATE DEFAULT NULL,
+  p_vat_return_id UUID DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+  v_workpaper public.petroleum_vat_workpapers%ROWTYPE;
+  v_return public.vat_returns%ROWTYPE;
+  v_fingerprint TEXT;
+  v_stale BOOLEAN := FALSE;
+  v_base_input NUMERIC(18,2) := 0;
+  v_required_input_adjustment NUMERIC(18,2) := 0;
+  v_input_difference NUMERIC(18,2) := 0;
+  v_adjustment_difference NUMERIC(18,2) := 0;
+  v_output_base NUMERIC(18,2) := 0;
+  v_output_difference NUMERIC(18,2) := 0;
+  v_output_recognized BOOLEAN := FALSE;
+  v_reasons JSONB := '[]'::jsonb;
+BEGIN
+  IF p_business_id IS NULL OR p_period_start_date IS NULL OR p_period_end_date IS NULL THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_RECONCILIATION_INVALID: business and period are required';
+  END IF;
+
+  SELECT * INTO v_workpaper FROM public.petroleum_vat_workpapers w
+    WHERE w.business_id = p_business_id
+      AND w.period_start_date = p_period_start_date
+      AND w.period_end_date = p_period_end_date
+    ORDER BY w.version DESC LIMIT 1;
+
+  IF p_vat_return_id IS NOT NULL THEN
+    SELECT * INTO v_return FROM public.vat_returns r
+      WHERE r.id = p_vat_return_id
+        AND r.business_id = p_business_id
+        AND r.deleted_at IS NULL;
+  ELSE
+    SELECT * INTO v_return FROM public.vat_returns r
+      WHERE r.business_id = p_business_id
+        AND r.period_start_date = p_period_start_date
+        AND r.period_end_date = p_period_end_date
+        AND r.deleted_at IS NULL
+      ORDER BY r.created_at DESC LIMIT 1;
+  END IF;
+
+  IF v_workpaper.id IS NULL THEN
+    RETURN jsonb_build_object(
+      'business_id', p_business_id,
+      'period_start_date', p_period_start_date,
+      'period_end_date', p_period_end_date,
+      'workpaper', NULL,
+      'vat_return', CASE WHEN v_return.id IS NULL THEN NULL ELSE jsonb_build_object(
+        'id', v_return.id,
+        'status', v_return.status,
+        'input_adjustment', v_return.input_adjustment,
+        'total_input_tax', v_return.total_input_tax,
+        'total_output_tax', v_return.total_output_tax
+      ) END,
+      'differences', jsonb_build_object(
+        'required_input_adjustment', 0,
+        'input_adjustment_difference', 0,
+        'input_tax_difference', 0,
+        'output_tax_difference', 0
+      ),
+      'output_recognized', TRUE,
+      'reconciled', TRUE,
+      'blocking_reasons', '[]'::jsonb
+    );
+  END IF;
+
+  v_fingerprint := public.finza_petroleum_vat_source_fingerprint(
+    v_workpaper.business_id, v_workpaper.period_start_date, v_workpaper.period_end_date);
+  v_stale := v_workpaper.source_fingerprint IS DISTINCT FROM v_fingerprint;
+
+  IF v_workpaper.status <> 'approved' THEN
+    v_reasons := v_reasons || to_jsonb(format(
+      'The latest petroleum VAT workpaper (v%s) is %s; only an approved workpaper can be reconciled.',
+      v_workpaper.version, v_workpaper.status));
+  END IF;
+  IF v_stale THEN
+    v_reasons := v_reasons || to_jsonb(
+      'Underlying VAT source data or ledger figures changed after the workpaper was prepared; rebuild and re-approve it.'::text);
+  END IF;
+
+  v_output_recognized := v_workpaper.taxable_petroleum_supplies <= 0
+    OR (v_workpaper.taxable_output_confirmed = TRUE
+        AND v_workpaper.existing_vat_output_tax > 0);
+  IF NOT v_output_recognized THEN
+    v_reasons := v_reasons || to_jsonb(
+      'Taxable petroleum supplies exist but the corresponding output tax has not been confirmed in the existing VAT ledger with source and evidence references.'::text);
+  END IF;
+
+  IF v_return.id IS NULL THEN
+    v_reasons := v_reasons || to_jsonb(
+      'No VAT return exists for this period; create the return before reconciling.'::text);
+  ELSE
+    v_base_input := ROUND(
+      COALESCE(v_return.total_input_tax, 0) - COALESCE(v_return.input_adjustment, 0), 2);
+    v_required_input_adjustment := ROUND(
+      COALESCE(v_workpaper.recoverable_input_tax, 0) - v_base_input, 2);
+    v_input_difference := ROUND(
+      COALESCE(v_return.total_input_tax, 0) - COALESCE(v_workpaper.recoverable_input_tax, 0), 2);
+    v_adjustment_difference := ROUND(
+      COALESCE(v_return.input_adjustment, 0) - v_required_input_adjustment, 2);
+
+    IF ABS(v_adjustment_difference) > 0.01 THEN
+      v_reasons := v_reasons || to_jsonb(format(
+        'The VAT return input adjustment is %s but %s is required to reconcile to the approved workpaper (recorded minus required: %s).',
+        COALESCE(v_return.input_adjustment, 0), v_required_input_adjustment, v_adjustment_difference));
+    END IF;
+    IF ABS(v_input_difference) > 0.01 THEN
+      v_reasons := v_reasons || to_jsonb(format(
+        'VAT return input tax differs from the approved workpaper by %s after adjustment.',
+        v_input_difference));
+    END IF;
+
+    v_output_base := ROUND(
+      COALESCE(v_return.total_output_tax, 0) - COALESCE(v_return.output_adjustment, 0), 2);
+    v_output_difference := ROUND(
+      v_output_base - COALESCE(v_workpaper.existing_vat_output_tax, 0), 2);
+    IF ABS(v_output_difference) > 0.01 THEN
+      v_reasons := v_reasons || to_jsonb(format(
+        'VAT return output tax differs from the existing ledger figure recorded by the workpaper by %s.',
+        v_output_difference));
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'business_id', p_business_id,
+    'period_start_date', p_period_start_date,
+    'period_end_date', p_period_end_date,
+    'workpaper', jsonb_build_object(
+      'id', v_workpaper.id,
+      'version', v_workpaper.version,
+      'status', v_workpaper.status,
+      'stale', v_stale,
+      'source_fingerprint', v_workpaper.source_fingerprint,
+      'recoverable_input_tax', v_workpaper.recoverable_input_tax,
+      'non_deductible_input_tax', v_workpaper.non_deductible_input_tax,
+      'existing_vat_output_tax', v_workpaper.existing_vat_output_tax,
+      'taxable_petroleum_supplies', v_workpaper.taxable_petroleum_supplies,
+      'taxable_output_confirmed', v_workpaper.taxable_output_confirmed,
+      'taxable_output_reference', v_workpaper.taxable_output_reference,
+      'taxable_output_evidence_reference', v_workpaper.taxable_output_evidence_reference
+    ),
+    'vat_return', CASE WHEN v_return.id IS NULL THEN NULL ELSE jsonb_build_object(
+      'id', v_return.id,
+      'status', v_return.status,
+      'input_adjustment', COALESCE(v_return.input_adjustment, 0),
+      'total_input_tax', COALESCE(v_return.total_input_tax, 0),
+      'ledger_input_tax', v_base_input,
+      'total_output_tax', COALESCE(v_return.total_output_tax, 0),
+      'output_adjustment', COALESCE(v_return.output_adjustment, 0),
+      'net_vat_payable', COALESCE(v_return.net_vat_payable, 0),
+      'net_vat_refund', COALESCE(v_return.net_vat_refund, 0)
+    ) END,
+    'differences', jsonb_build_object(
+      'required_input_adjustment', v_required_input_adjustment,
+      'input_adjustment_difference', v_adjustment_difference,
+      'input_tax_difference', v_input_difference,
+      'output_tax_difference', v_output_difference
+    ),
+    'output_recognized', v_output_recognized,
+    'reconciled', jsonb_array_length(v_reasons) = 0,
+    'blocking_reasons', v_reasons
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.assert_petroleum_vat_return_reconciled(
+  p_vat_return_id UUID DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+DECLARE
+  v_return public.vat_returns%ROWTYPE;
+  v_reconciliation JSONB;
+BEGIN
+  SELECT * INTO v_return FROM public.vat_returns r
+    WHERE r.id = p_vat_return_id AND r.deleted_at IS NULL;
+  IF v_return.id IS NULL THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_RETURN_NOT_FOUND: VAT return not found';
+  END IF;
+
+  v_reconciliation := public.get_petroleum_vat_return_reconciliation(
+    v_return.business_id, v_return.period_start_date, v_return.period_end_date, v_return.id);
+
+  IF COALESCE((v_reconciliation->>'reconciled')::boolean, FALSE) = FALSE THEN
+    RAISE EXCEPTION 'PETROLEUM_VAT_RETURN_NOT_RECONCILED: %',
+      (v_reconciliation->'blocking_reasons')::text;
+  END IF;
+
+  RETURN v_reconciliation;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_petroleum_vat_return_reconciliation(UUID, DATE, DATE, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.assert_petroleum_vat_return_reconciled(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_petroleum_vat_return_reconciliation(UUID, DATE, DATE, UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.assert_petroleum_vat_return_reconciled(UUID) TO service_role;
+
+
 -- ----------------------------------------------------------------------------
 -- 11) Source changes invalidate approved workpapers
 -- ----------------------------------------------------------------------------
@@ -2109,7 +2705,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.finza_invalidate_vat_workpapers_effective()
+CREATE OR REPLACE FUNCTION public.finza_invalidate_vat_workpapers_classification()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -2119,11 +2715,37 @@ BEGIN
   UPDATE public.petroleum_vat_workpapers w
   SET status = 'incomplete',
       missing_info = w.missing_info || to_jsonb(
-        'An effective-dated VAT rule changed after approval; rebuild and re-approve the workpaper.'::text)
+        'A VAT classification changed for a product sold in this period; rebuild and re-approve the workpaper.'::text)
   WHERE w.business_id = NEW.business_id
     AND w.status = 'approved'
     AND w.period_start_date <= NEW.effective_end_date
-    AND w.period_end_date >= NEW.effective_start_date;
+    AND w.period_end_date >= NEW.effective_start_date
+    AND EXISTS (
+      SELECT 1
+      FROM public.petroleum_sales_batch_lines l
+      JOIN public.petroleum_sales_batches b ON b.id = l.batch_id
+      WHERE b.business_id = NEW.business_id
+        AND l.product_id = NEW.product_id
+        AND b.business_date BETWEEN w.period_start_date AND w.period_end_date
+    );
+  RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.finza_invalidate_vat_workpapers_config()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+BEGIN
+  UPDATE public.petroleum_vat_workpapers w
+  SET status = 'incomplete',
+      missing_info = w.missing_info || to_jsonb(
+        'The apportionment configuration used by this workpaper changed after approval; rebuild and re-approve it.'::text)
+  WHERE w.business_id = NEW.business_id
+    AND w.status = 'approved'
+    AND w.config_id = NEW.id;
   RETURN NEW;
 END;
 $$;
@@ -2160,8 +2782,7 @@ BEGIN
         'The approved GSL configuration changed after approval; rebuild and re-approve the workpaper.'::text)
   WHERE w.business_id = NEW.business_id
     AND w.status = 'approved'
-    AND w.period_start_date <= NEW.effective_end_date
-    AND w.period_end_date >= NEW.effective_start_date;
+    AND w.config_id = NEW.id;
   RETURN NEW;
 END;
 $$;
@@ -2206,12 +2827,12 @@ CREATE TRIGGER finza_invalidate_vat_workpapers_override
 DROP TRIGGER IF EXISTS finza_invalidate_vat_workpapers_classification ON public.petroleum_vat_product_classifications;
 CREATE TRIGGER finza_invalidate_vat_workpapers_classification
   AFTER INSERT OR UPDATE ON public.petroleum_vat_product_classifications
-  FOR EACH ROW EXECUTE FUNCTION public.finza_invalidate_vat_workpapers_effective();
+  FOR EACH ROW EXECUTE FUNCTION public.finza_invalidate_vat_workpapers_classification();
 
 DROP TRIGGER IF EXISTS finza_invalidate_vat_workpapers_config ON public.petroleum_vat_apportionment_configs;
 CREATE TRIGGER finza_invalidate_vat_workpapers_config
   AFTER INSERT OR UPDATE ON public.petroleum_vat_apportionment_configs
-  FOR EACH ROW EXECUTE FUNCTION public.finza_invalidate_vat_workpapers_effective();
+  FOR EACH ROW EXECUTE FUNCTION public.finza_invalidate_vat_workpapers_config();
 
 DROP TRIGGER IF EXISTS finza_invalidate_gsl_workpapers_payment ON public.petroleum_gsl_payments;
 CREATE TRIGGER finza_invalidate_gsl_workpapers_payment
@@ -2230,13 +2851,15 @@ CREATE TRIGGER finza_invalidate_annual_gsl_on_quarter_approval
 
 REVOKE ALL ON FUNCTION public.finza_invalidate_vat_workpapers_period() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.finza_invalidate_vat_workpapers_override() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.finza_invalidate_vat_workpapers_effective() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.finza_invalidate_vat_workpapers_classification() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.finza_invalidate_vat_workpapers_config() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.finza_invalidate_gsl_workpapers_payment() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.finza_invalidate_gsl_workpapers_config() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.finza_invalidate_annual_gsl_on_quarter_approval() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.finza_invalidate_vat_workpapers_period() TO service_role;
 GRANT EXECUTE ON FUNCTION public.finza_invalidate_vat_workpapers_override() TO service_role;
-GRANT EXECUTE ON FUNCTION public.finza_invalidate_vat_workpapers_effective() TO service_role;
+GRANT EXECUTE ON FUNCTION public.finza_invalidate_vat_workpapers_classification() TO service_role;
+GRANT EXECUTE ON FUNCTION public.finza_invalidate_vat_workpapers_config() TO service_role;
 GRANT EXECUTE ON FUNCTION public.finza_invalidate_gsl_workpapers_payment() TO service_role;
 GRANT EXECUTE ON FUNCTION public.finza_invalidate_gsl_workpapers_config() TO service_role;
 GRANT EXECUTE ON FUNCTION public.finza_invalidate_annual_gsl_on_quarter_approval() TO service_role;

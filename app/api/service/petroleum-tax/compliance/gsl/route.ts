@@ -159,42 +159,28 @@ export async function POST(request: NextRequest) {
         )
       }
 
+      if (
+        effectiveConfig.basis !== "accounting_profit" ||
+        String(effectiveConfig.category ?? "").trim() !== "A" ||
+        effectiveConfig.cit_deductible === true
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "The approved GSL configuration is not a supported OMC basis (profit before tax, Category A, not CIT-deductible).",
+            code: "GSL_CONFIG_UNSUPPORTED",
+          },
+          { status: 422 }
+        )
+      }
+
       const incomeTotal = pnl.data.sections
         .filter((section) => section.key === "income" || section.key === "other_income")
         .reduce((total, section) => total + section.subtotal, 0)
-      let basisAmount = pnl.data.totals.profit_before_tax
-      let basisSource = "getProfitAndLossReport:profit_before_tax"
-      let citSource: Record<string, unknown> | null = null
-      if (effectiveConfig.basis === "turnover") {
-        basisAmount = incomeTotal
-        basisSource = "getProfitAndLossReport:turnover"
-      } else if (effectiveConfig.basis === "chargeable_income") {
-        const { data: citRows } = await admin
-          .from("cit_provisions")
-          .select("id, period_label, provision_type, quarter, fiscal_year, period_start, period_end, chargeable_income, status")
-          .eq("business_id", businessId)
-        const rows = ((citRows ?? []) as Array<Record<string, any>>).filter(
-          (row) =>
-            Number(row.fiscal_year) === fiscalYear ||
-            (row.period_start != null &&
-              row.period_start >= `${fiscalYear}-01-01` &&
-              row.period_start <= `${fiscalYear}-12-31`)
-        )
-        const relevant =
-          quarter > 0
-            ? rows.filter((row) => Number(row.quarter) === quarter)
-            : rows.filter((row) => row.provision_type === "annual" || row.provision_type === "final")
-        const selected = relevant.length > 0 ? relevant : quarter === 0 ? rows : []
-        if (selected.length === 0) {
-          return NextResponse.json(
-            { error: "The approved GSL basis is chargeable income, but no existing CIT provision supplies it for this period." },
-            { status: 422 }
-          )
-        }
-        basisAmount = selected.reduce((total, row) => total + Number(row.chargeable_income ?? 0), 0)
-        basisSource = "cit_provisions:chargeable_income"
-        citSource = { provisions: selected }
-      }
+      // Act 1095 applies the levy to profit before tax for Category A
+      // (including Oil Marketing Companies). No alternative basis is offered.
+      const basisAmount = pnl.data.totals.profit_before_tax
+      const basisSource = "getProfitAndLossReport:profit_before_tax"
 
       const profitSource = {
         source_reference: `${basisSource}:${period.start}:${period.end}`,
@@ -208,7 +194,6 @@ export async function POST(request: NextRequest) {
         gross_profit: pnl.data.totals.gross_profit,
         turnover: incomeTotal,
         telemetry: pnl.data.telemetry,
-        cit: citSource,
       }
       const adjustments = Array.isArray(body.adjustments) ? body.adjustments : []
       const { data, error } = await admin.rpc("build_petroleum_gsl_workpaper", {

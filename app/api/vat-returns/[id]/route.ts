@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
+import { getSupabaseServiceRoleClient } from "@/lib/supabaseServiceRole"
 import { normalizeCountry } from "@/lib/payments/eligibility"
 import {
   enforceServiceWorkspaceAccess,
@@ -161,7 +162,7 @@ export async function PUT(
     const { data: existingReturn, error: loadErr } = await supabase
       .from("vat_returns")
       .select(
-        "business_id, status, total_output_tax, total_input_tax, output_adjustment, input_adjustment, submission_date, payment_date"
+        "business_id, status, period_start_date, period_end_date, total_output_tax, total_input_tax, output_adjustment, input_adjustment, submission_date, payment_date"
       )
       .eq("id", returnId)
       .is("deleted_at", null)
@@ -212,6 +213,49 @@ export async function PUT(
     // If submitted, lock the return (only notes editable)
     if (status === "submitted" && existingReturn.status !== "submitted") {
       // Lock the return - no further edits to calculations
+    }
+
+    // Petroleum Stage 08: an approved workpaper must reconcile before a return
+    // can be marked submitted/paid. Non-petroleum businesses have no workpaper
+    // for the period and are unaffected.
+    const movingToFinalStatus =
+      (status === "submitted" && existingReturn.status !== "submitted") ||
+      (status === "paid" && existingReturn.status !== "paid")
+    if (movingToFinalStatus) {
+      // Only petroleum businesses with a workpaper for this exact period are
+      // subject to reconciliation. Existing tenants without one are untouched.
+      const { data: petroleumWorkpaper } = await supabase
+        .from("petroleum_vat_workpapers")
+        .select("id")
+        .eq("business_id", existingReturn.business_id)
+        .eq("period_start_date", existingReturn.period_start_date)
+        .eq("period_end_date", existingReturn.period_end_date)
+        .order("version", { ascending: false })
+        .limit(1)
+        .maybeSingle()
+
+      if (petroleumWorkpaper) {
+        const admin = getSupabaseServiceRoleClient()
+        if (!admin) {
+          return NextResponse.json(
+            { error: "Server misconfigured: SUPABASE_SERVICE_ROLE_KEY missing" },
+            { status: 500 }
+          )
+        }
+        const { error: reconciliationError } = await admin.rpc(
+          "assert_petroleum_vat_return_reconciled",
+          { p_vat_return_id: returnId }
+        )
+        if (reconciliationError) {
+          return NextResponse.json(
+            {
+              error: reconciliationError.message,
+              code: "PETROLEUM_VAT_RETURN_NOT_RECONCILED",
+            },
+            { status: 409 }
+          )
+        }
+      }
     }
 
     const updateData: any = {}

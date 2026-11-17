@@ -208,6 +208,24 @@ export async function POST(request: NextRequest) {
       entityType = "petroleum_vat_workpaper"
       entityId = (result as any)?.workpaper_id ?? null
       newValues = { period_start_date: start, period_end_date: end }
+    } else if (action === "confirm_output_tax") {
+      const workpaperId = text(body.workpaper_id)
+      if (!UUID_PATTERN.test(workpaperId)) return NextResponse.json({ error: "Missing workpaper_id" }, { status: 400 })
+      const { data, error } = await admin.rpc("confirm_petroleum_vat_output_tax", {
+        p_workpaper_id: workpaperId,
+        p_recognized_reference: text(body.recognized_reference),
+        p_evidence_reference: text(body.evidence_reference),
+        p_confirmed_by: user.id,
+      })
+      if (error) return complianceErrorResponse(error)
+      result = Array.isArray(data) ? data[0] : data
+      auditAction = "petroleum_tax.vat_output_tax_confirmed"
+      entityType = "petroleum_vat_workpaper"
+      entityId = workpaperId
+      newValues = {
+        recognized_reference: text(body.recognized_reference),
+        evidence_reference: text(body.evidence_reference),
+      }
     } else if (action === "approve_workpaper") {
       const workpaperId = text(body.workpaper_id)
       if (!UUID_PATTERN.test(workpaperId)) return NextResponse.json({ error: "Missing workpaper_id" }, { status: 400 })
@@ -240,6 +258,53 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ result }, { status: 201 })
   } catch (err: any) {
     console.error("POST /api/service/petroleum-tax/compliance/vat error:", err)
+    return NextResponse.json({ error: err.message || "Internal error" }, { status: 500 })
+  }
+}
+
+/**
+ * Read-only workpaper-to-VAT-return reconciliation. Differences are computed
+ * from the approved workpaper and the existing vat_returns.input_adjustment
+ * mechanism; nothing is posted or filed.
+ */
+export async function GET(request: NextRequest) {
+  try {
+    const supabase = await createSupabaseServerClient()
+    const { data: { user } } = await supabase.auth.getUser()
+    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+
+    const admin = getSupabaseServiceRoleClient()
+    if (!admin) {
+      return NextResponse.json({ error: "Server misconfigured: SUPABASE_SERVICE_ROLE_KEY missing" }, { status: 500 })
+    }
+
+    const { searchParams } = new URL(request.url)
+    const businessId = (searchParams.get("business_id") ?? "").trim()
+    const vatReturnId = (searchParams.get("vat_return_id") ?? "").trim() || null
+    const start = (searchParams.get("period_start_date") ?? "").trim()
+    const end = (searchParams.get("period_end_date") ?? "").trim()
+    if (!businessId || !DATE_PATTERN.test(start) || !DATE_PATTERN.test(end)) {
+      return NextResponse.json({ error: "business_id and period dates are required" }, { status: 400 })
+    }
+
+    const role = await getUserRole(supabase, user.id, businessId)
+    if (role !== "owner" && role !== "accountant") {
+      return NextResponse.json({ error: "Forbidden: VAT compliance requires the business owner or an accountant" }, { status: 403 })
+    }
+    if (!(await isPetroleumTaxModuleEnabled(supabase, businessId))) {
+      return NextResponse.json({ error: "Petroleum Tax module is not enabled for this business", code: "MODULE_DISABLED" }, { status: 403 })
+    }
+
+    const { data, error } = await admin.rpc("get_petroleum_vat_return_reconciliation", {
+      p_business_id: businessId,
+      p_period_start_date: start,
+      p_period_end_date: end,
+      p_vat_return_id: vatReturnId,
+    })
+    if (error) return complianceErrorResponse(error)
+    return NextResponse.json({ reconciliation: data })
+  } catch (err: any) {
+    console.error("GET /api/service/petroleum-tax/compliance/vat error:", err)
     return NextResponse.json({ error: err.message || "Internal error" }, { status: 500 })
   }
 }

@@ -124,6 +124,21 @@ export type VatWorkpaper = {
   existing_vat_output_tax: string | number
   existing_vat_input_tax: string | number
   unclassified_input_tax: string | number
+  source_input_vat: string | number
+  source_input_nhil: string | number
+  source_input_getfund: string | number
+  source_input_covid: string | number
+  excluded_input_tax: string | number
+  input_difference_vat: string | number
+  input_difference_nhil: string | number
+  input_difference_getfund: string | number
+  input_difference_covid: string | number
+  taxable_output_confirmed: boolean
+  taxable_output_reference: string | null
+  taxable_output_evidence_reference: string | null
+  taxable_output_confirmed_by: string | null
+  taxable_output_confirmed_at: string | null
+  source_fingerprint: string
   snapshot: Record<string, unknown>
   missing_info: unknown[]
   calculation_hash: string
@@ -133,19 +148,59 @@ export type VatWorkpaper = {
   approved_at: string | null
 }
 
+export type VatReturnReconciliation = {
+  business_id: string
+  period_start_date: string
+  period_end_date: string
+  workpaper: {
+    id: string
+    version: number
+    status: ComplianceStatus
+    stale: boolean
+    source_fingerprint: string
+    recoverable_input_tax: number | string
+    non_deductible_input_tax: number | string
+    existing_vat_output_tax: number | string
+    taxable_petroleum_supplies: number | string
+    taxable_output_confirmed: boolean
+    taxable_output_reference: string | null
+    taxable_output_evidence_reference: string | null
+  } | null
+  vat_return: {
+    id: string
+    status: string
+    input_adjustment: number | string
+    total_input_tax: number | string
+    ledger_input_tax: number | string
+    total_output_tax: number | string
+    output_adjustment: number | string
+    net_vat_payable: number | string
+    net_vat_refund: number | string
+  } | null
+  differences: {
+    required_input_adjustment: number | string
+    input_adjustment_difference: number | string
+    input_tax_difference: number | string
+    output_tax_difference: number | string
+  }
+  output_recognized: boolean
+  reconciled: boolean
+  blocking_reasons: string[]
+}
+
 export type GslConfig = {
   id: string
   business_id: string
   levy_code: string
   label: string
-  basis: "accounting_profit" | "chargeable_income" | "turnover"
+  basis: "accounting_profit"
   rate_percent: string | number
-  category: string
+  category: "A"
   frequency: "quarterly" | "annual" | "both"
   rounding_scale: number
   rounding_method: "half_up"
   official_source_reference: string
-  cit_deductible: boolean
+  cit_deductible: false
   version: number
   effective_start_date: string
   effective_end_date: string
@@ -213,6 +268,9 @@ export type CitIntegrationView = {
     provisions: Array<{
       id: string
       provision_type: string
+      period_label: string
+      fiscal_year: number | null
+      quarter: number | null
       period_start: string | null
       period_end: string | null
       chargeable_income: number | string
