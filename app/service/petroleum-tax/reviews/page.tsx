@@ -56,6 +56,7 @@ export default async function ServicePetroleumReviewsPage({ searchParams }: Prop
         "id, batch_id, review_kind, reverses_review_id, accounting_treatment, source_journal_reference, purchase_evidence_reference, reversal_reason, status, prepared_by, prepared_at, decided_by, decided_at, rejection_reason, journal_entry_id, posted_at"
       )
       .eq("business_id", scopedBusinessId)
+      .eq("subject_type", "sales_batch")
       .order("created_at", { ascending: false })
       .limit(200)
     reviews = (reviewRows ?? []) as Array<Record<string, unknown>>

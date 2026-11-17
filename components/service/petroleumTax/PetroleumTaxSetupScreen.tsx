@@ -41,10 +41,10 @@ export default function PetroleumTaxSetupScreen() {
             Setup required
           </span>
           <p className="mt-3 text-sm leading-relaxed text-amber-900 dark:text-amber-100">
-            The Petroleum Tax module is enabled for this business, but it has not been
-            configured yet. No petroleum tax rules, rates or postings are active, and no
-            petroleum tax figures are being calculated. Configuration arrives in a later
-            stage of the module rollout.
+            The Petroleum Tax module is enabled for this business. Configure reference data, tax
+            rules, imports, calculations, review/posting and the UPPF/dealer financial areas below.
+            Nothing is posted automatically, and no petroleum tax figures are calculated without
+            approved configuration and source evidence.
           </p>
           <Link
             href="/service/petroleum-tax/reference"
@@ -75,6 +75,18 @@ export default function PetroleumTaxSetupScreen() {
             className="mt-4 ml-3 inline-flex items-center rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-50 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-950/40"
           >
             Review &amp; post
+          </Link>
+          <Link
+            href="/service/petroleum-tax/uppf"
+            className="mt-4 ml-3 inline-flex items-center rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-50 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-950/40"
+          >
+            UPPF accounting
+          </Link>
+          <Link
+            href="/service/petroleum-tax/dealer"
+            className="mt-4 ml-3 inline-flex items-center rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-50 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-950/40"
+          >
+            Dealer accounting
           </Link>
         </section>
 

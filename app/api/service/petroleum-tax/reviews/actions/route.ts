@@ -81,7 +81,7 @@ async function loadReviewAsMember(
   const { data } = await supabase
     .from("petroleum_batch_reviews")
     .select(
-      "id, business_id, batch_id, review_kind, reverses_review_id, accounting_treatment, source_journal_reference, purchase_evidence_reference, reversal_reason, snapshot, snapshot_hash, status, prepared_by, journal_entry_id, posted_at"
+      "id, business_id, batch_id, subject_type, review_kind, reverses_review_id, accounting_treatment, source_journal_reference, purchase_evidence_reference, reversal_reason, snapshot, snapshot_hash, status, prepared_by, journal_entry_id, posted_at"
     )
     .eq("id", reviewId)
     .maybeSingle()
@@ -119,7 +119,7 @@ export async function POST(request: NextRequest) {
     let review: Row | null = null
     if (typeof body.review_id === "string" && body.review_id) {
       review = await loadReviewAsMember(supabase, body.review_id)
-      if (!review) {
+      if (!review || review.subject_type !== "sales_batch") {
         return NextResponse.json({ error: "Review not found for this business", code: "NOT_FOUND" }, { status: 404 })
       }
       businessId = review.business_id as string
