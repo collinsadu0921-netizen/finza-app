@@ -42,7 +42,28 @@ export function complianceErrorResponse(error: ComplianceError): NextResponse {
       return NextResponse.json({ error: error.message, code: prefix }, { status: 409 })
     case "PETROLEUM_VAT_WORKPAPER_STALE":
     case "PETROLEUM_GSL_WORKPAPER_STALE":
+    case "PETROLEUM_STATUTORY_WORKPAPER_STALE":
       return NextResponse.json({ error: error.message, code: "STALE" }, { status: 409 })
+    case "PETROLEUM_STATUTORY_WORKPAPER_IMMUTABLE":
+    case "PETROLEUM_STATUTORY_LINE_IMMUTABLE":
+    case "PETROLEUM_STATUTORY_FILING_IMMUTABLE":
+    case "PETROLEUM_STATUTORY_PAYMENT_IMMUTABLE":
+    case "PETROLEUM_STATUTORY_FILING_STATUS_INVALID":
+    case "PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID":
+    case "PETROLEUM_STATUTORY_CONFIG_IMMUTABLE":
+    case "PETROLEUM_STATUTORY_CONFIG_STATUS_INVALID":
+      return NextResponse.json({ error: error.message, code: prefix }, { status: 409 })
+    case "PETROLEUM_STATUTORY_CONFIG_INVALID":
+    case "PETROLEUM_STATUTORY_CONFIG_REQUIRED":
+    case "PETROLEUM_STATUTORY_WORKPAPER_INVALID":
+    case "PETROLEUM_STATUTORY_FILING_INVALID":
+    case "PETROLEUM_STATUTORY_FILING_AMOUNT_MISMATCH":
+    case "PETROLEUM_STATUTORY_PAYMENT_INVALID":
+      return NextResponse.json({ error: error.message, code: prefix }, { status: 422 })
+    case "PETROLEUM_STATUTORY_CONFIG_NOT_FOUND":
+    case "PETROLEUM_STATUTORY_WORKPAPER_NOT_FOUND":
+    case "PETROLEUM_STATUTORY_FILING_NOT_FOUND":
+      return NextResponse.json({ error: error.message, code: "NOT_FOUND" }, { status: 404 })
     case "PETROLEUM_GSL_PAYMENT_DUPLICATE":
       return NextResponse.json({ error: error.message, code: "DUPLICATE" }, { status: 409 })
     case "PETROLEUM_VAT_WORKPAPER_NOT_FOUND":
