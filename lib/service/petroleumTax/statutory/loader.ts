@@ -63,6 +63,7 @@ export async function loadStatutoryDataset(
     lineRes,
     filingRes,
     paymentRes,
+    bankRes,
   ] = await Promise.all([
     supabase
       .from("petroleum_price_components")
@@ -98,6 +99,13 @@ export async function loadStatutoryDataset(
       .eq("business_id", businessId)
       .order("payment_date", { ascending: false })
       .limit(5000),
+    supabase
+      .from("bank_transactions")
+      .select("id, matches")
+      .eq("business_id", businessId)
+      .eq("status", "matched")
+      .is("deleted_at", null)
+      .limit(5000),
   ])
 
   const components = ((componentRes.data ?? []) as Row[]).map((row) => ({
@@ -111,6 +119,18 @@ export async function loadStatutoryDataset(
   const lines = (lineRes.data ?? []) as StatutoryWorkpaperLine[]
   const filings = (filingRes.data ?? []) as StatutoryFiling[]
   const payments = (paymentRes.data ?? []) as StatutoryPayment[]
+  const bankMatches = (bankRes.data ?? []) as Array<{ matches?: unknown }>
+
+  const bankMatchedJournalIds = new Set<string>()
+  for (const bank of bankMatches) {
+    if (bank.matches == null) continue
+    const raw = JSON.stringify(bank.matches)
+    for (const payment of payments) {
+      if (payment.journal_entry_id && raw.includes(payment.journal_entry_id)) {
+        bankMatchedJournalIds.add(payment.journal_entry_id)
+      }
+    }
+  }
 
   const linesByWorkpaper = new Map<string, StatutoryWorkpaperLine[]>()
   for (const line of lines) {
@@ -155,8 +175,14 @@ export async function loadStatutoryDataset(
         componentPayments.map((payment) => ({
           entry_type: payment.entry_type,
           amount: payment.amount,
+          journal_entry_id: payment.journal_entry_id,
         }))
       )
+      const linkedIds = componentPayments
+        .map((payment) => payment.journal_entry_id)
+        .filter((id): id is string => Boolean(id))
+      const paymentReconciled =
+        linkedIds.length > 0 && linkedIds.every((id) => bankMatchedJournalIds.has(id))
       const config = resolveConfig(
         configs,
         componentId,
@@ -179,6 +205,8 @@ export async function loadStatutoryDataset(
         filing_date: filing?.filing_date ?? null,
         due_date: dueDate,
         paid_amount: outstanding.paid,
+        linked_paid_amount: outstanding.linkedPaid,
+        payment_reconciled: paymentReconciled,
         outstanding: outstanding.outstanding,
         payment_status:
           recognized === "0.00" && filingAmount === "0.00"

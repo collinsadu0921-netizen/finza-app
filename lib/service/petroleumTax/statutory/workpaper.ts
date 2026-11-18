@@ -14,7 +14,7 @@ import { addDecimalStrings } from "../decimal"
 import {
   calculateBatchComponents,
 } from "../calculation/calculateBatch"
-import { loadCalculationConfiguration } from "../calculation/resolveConfiguration"
+import type { CalculationConfiguration } from "../calculation/resolveConfiguration"
 import type {
   BatchCalculation,
   BatchLineView,
@@ -51,7 +51,7 @@ function text(value: unknown): string | null {
   return value == null ? null : String(value)
 }
 
-function activeOn(row: { effective_start_date: string; effective_end_date: string }, date: string): boolean {
+function activeOn(row: Row, date: string): boolean {
   return row.effective_start_date <= date && date <= row.effective_end_date
 }
 
@@ -64,9 +64,11 @@ export type StatutoryBuildContext = {
   reviews: Row[]
   rulesById: Map<string, RuleView>
   rulesByComponentProduct: RuleView[]
+  ruleRows: Row[]
   liabilityConfigs: LiabilityConfigView[]
   liabilityRows: Row[]
   policies: PolicyView[]
+  policyRows: Row[]
   obligationConfigs: Row[]
   componentsByCode: Map<string, ComponentCatalogueView>
   componentsById: Map<string, ComponentCatalogueView>
@@ -141,6 +143,71 @@ function mapPolicy(row: Row): PolicyView {
     adjustment_debit_account_id: row.adjustment_debit_account_id ?? null,
     source_journal_reference: row.source_journal_reference ?? null,
     purchase_evidence_reference: row.purchase_evidence_reference ?? null,
+  }
+}
+
+function wasApprovedBy(row: Row, date: string): boolean {
+  const approvedAt = row.approved_at == null ? null : String(row.approved_at).slice(0, 10)
+  return approvedAt != null && approvedAt <= date
+}
+
+/**
+ * Builds a point-in-time Stage 05 configuration from rules/configs that were
+ * approved by the transaction date. Rules approved later (even with a
+ * retroactive effective range) are excluded so today's rules cannot be
+ * substituted for historical transactions.
+ */
+function buildHistoricalConfiguration(params: {
+  date: string
+  productIds: string[]
+  components: ComponentCatalogueView[]
+  componentsById: Map<string, ComponentCatalogueView>
+  ruleRows: Row[]
+  liabilityRows: Row[]
+  policyRows: Row[]
+}): CalculationConfiguration {
+  const productSet = new Set(params.productIds)
+  const rulesByProduct = new Map<string, RuleView[]>()
+  for (const row of params.ruleRows) {
+    if (!productSet.has(row.product_id)) continue
+    if (!activeOn(row, params.date)) continue
+    if (!["approved", "superseded"].includes(row.status)) continue
+    if (!wasApprovedBy(row, params.date)) continue
+    const rule = mapRule({ ...row, status: "approved" })
+    const list = rulesByProduct.get(rule.product_id) ?? []
+    list.push(rule)
+    rulesByProduct.set(rule.product_id, list)
+  }
+
+  const liabilityConfigs: LiabilityConfigView[] = params.liabilityRows
+    .filter(
+      (row) =>
+        productSet.has(row.product_id) &&
+        activeOn(row, params.date) &&
+        ["approved", "superseded"].includes(row.status) &&
+        row.legal_position === "confirmed" &&
+        wasApprovedBy(row, params.date)
+    )
+    .map((row) => ({ ...mapLiability(row), status: "approved" }))
+
+  const policies: PolicyView[] = params.policyRows
+    .filter(
+      (row) =>
+        productSet.has(row.product_id) &&
+        activeOn(row, params.date) &&
+        ["approved", "superseded"].includes(row.status) &&
+        wasApprovedBy(row, params.date)
+    )
+    .map((row) => ({ ...mapPolicy(row), status: "approved" }))
+
+  return {
+    components: params.components,
+    componentsById: params.componentsById,
+    rulesByProduct,
+    liabilityConfigs,
+    policies,
+    accountsById: new Map(),
+    windowsById: new Map(),
   }
 }
 
@@ -360,7 +427,7 @@ export async function loadStatutoryBuildContext(
           `id, version, component_id, product_id, calculation_basis, basis_unit, rate_percent,
            fixed_amount, percentage_base, rounding_scale, rounding_method,
            effective_start_date, effective_end_date, override_of_rule_id, override_kind,
-           status, source_id, pricing_window_id, legal_confirmation_required,
+           status, source_id, pricing_window_id, legal_confirmation_required, approved_at,
            petroleum_reference_sources(id, issuing_authority, document_title, version_label)`
         )
         .in("product_id", productIdArray)
@@ -389,7 +456,7 @@ export async function loadStatutoryBuildContext(
   const { data: policyRows } = await supabase
     .from("petroleum_tax_business_policies")
     .select(
-      "id, version, component_id, product_id, effective_start_date, effective_end_date, status, remitting_arrangement, liability_account_id, clearing_account_id, supplier_cost_treatment, recoverable_classification, revenue_cost_treatment, source_sale_recorded, revenue_treatment, sales_amount_basis, revenue_account_id, adjustment_debit_account_id, source_journal_reference, purchase_evidence_reference"
+      "id, version, component_id, product_id, effective_start_date, effective_end_date, status, remitting_arrangement, liability_account_id, clearing_account_id, supplier_cost_treatment, recoverable_classification, revenue_cost_treatment, source_sale_recorded, revenue_treatment, sales_amount_basis, revenue_account_id, adjustment_debit_account_id, source_journal_reference, purchase_evidence_reference, approved_at"
     )
     .eq("business_id", businessId)
     .limit(5000)
@@ -417,18 +484,20 @@ export async function loadStatutoryBuildContext(
     .limit(500)
   const obligationConfigs = (obligationRows ?? []) as Row[]
 
-  const liveConfig = await loadCalculationConfiguration(
-    supabase,
-    businessId,
-    productIdArray,
-    periodEnd,
-    null
-  )
   const liveCalculationByBatch = new Map<string, BatchCalculation>()
   for (const batch of batches) {
+    const historicalConfig = buildHistoricalConfiguration({
+      date: batch.business_date,
+      productIds: Array.from(new Set(batch.lines.map((line) => line.product_id))),
+      components,
+      componentsById,
+      ruleRows: (ruleRows ?? []) as Row[],
+      liabilityRows: (liabilityRows ?? []) as Row[],
+      policyRows: (policyRows ?? []) as Row[],
+    })
     liveCalculationByBatch.set(
       batch.id,
-      calculateBatchComponents(batch, liveConfig, { sourceSaleRecorded: false })
+      calculateBatchComponents(batch, historicalConfig, { sourceSaleRecorded: false })
     )
   }
 
@@ -441,9 +510,11 @@ export async function loadStatutoryBuildContext(
     reviews,
     rulesById,
     rulesByComponentProduct: ruleViews,
+    ruleRows: (ruleRows ?? []) as Row[],
     liabilityConfigs,
     liabilityRows: (liabilityRows ?? []) as Row[],
     policies,
+    policyRows: (policyRows ?? []) as Row[],
     obligationConfigs,
     componentsByCode,
     componentsById,
@@ -839,12 +910,59 @@ export async function buildStatutoryWorkpaper(
   const differenceExplanations: string[] = []
   const postedBatchIds = new Set<string>()
 
+  // Verify the posted journal's liability lines agree with the approved
+  // component snapshot. This is a source-to-ledger control, not a new journal
+  // reconciliation engine.
+  for (const [batchId, review] of context.postedOriginalByBatch) {
+    if (!review.journal_entry_id) continue
+    const snapshotLines = Array.isArray(review.snapshot?.lines) ? review.snapshot.lines : []
+    const liabilityAccounts = new Set(
+      snapshotLines
+        .filter((line: Row) => line.component_code != null && line.account_id != null)
+        .map((line: Row) => line.account_id)
+    )
+    if (liabilityAccounts.size === 0) continue
+    const journalTotal = sumAmounts(
+      context.journalLines
+        .filter(
+          (line) =>
+            line.journal_entry_id === review.journal_entry_id &&
+            liabilityAccounts.has(line.account_id)
+        )
+        .map((line) => subtractAmounts(line.credit ?? 0, line.debit ?? 0))
+    )
+    const approvedTotal = sumAmounts(
+      (Array.isArray(review.snapshot?.components) ? review.snapshot.components : []).map(
+        (component: Row) => component.amount ?? 0
+      )
+    )
+    if (isMaterialAmount(subtractAmounts(journalTotal, approvedTotal))) {
+      missing.push(
+        `Batch ${batchId}: posted journal liability total ${journalTotal} does not agree with the approved component total ${approvedTotal}.`
+      )
+      differenceExplanations.push(
+        `Batch ${batchId}: approved component total ${approvedTotal} versus posted journal liability total ${journalTotal}.`
+      )
+    }
+  }
+
   for (const batch of accepted) {
     const review = context.postedOriginalByBatch.get(batch.id)
     if (!review) {
       missing.push(
         `Batch ${batch.external_batch_id} (${batch.business_date}) has no posted Stage 06 review; its calculated components are not recognised liabilities.`
       )
+      const liveCalculation = context.liveCalculationByBatch.get(batch.id)
+      for (const lineCalculation of liveCalculation?.lines ?? []) {
+        if (lineCalculation.components.length === 0) {
+          missing.push(
+            `Batch ${batch.external_batch_id} product ${lineCalculation.line.product_code}: ${
+              lineCalculation.issues?.join(" ") ||
+              "no approved rule applies to this product on the transaction date."
+            }`
+          )
+        }
+      }
       allLines.push(...linesFromLiveCalculation(context, batch))
       continue
     }

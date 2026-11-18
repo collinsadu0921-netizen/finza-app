@@ -97,7 +97,16 @@ function review(id: string, batchId: string, status: string, treatment: string, 
     reverses_review_id: null,
     accounting_treatment: treatment,
     status,
-    snapshot: { components },
+    snapshot: {
+      components,
+      lines: components.map((component) => ({
+        account_id: ACC_LIAB,
+        debit: "0.00",
+        credit: String(component.amount),
+        description: "Tax liability",
+        component_code: component.component_code,
+      })),
+    },
     snapshot_hash: `hash-${id}`,
     journal_entry_id: journal,
     posted_at: "2026-01-20T00:00:00Z",
@@ -126,6 +135,7 @@ function rule(id: string, componentId: string, productId: string): Row {
     source_id: SOURCE,
     pricing_window_id: null,
     legal_confirmation_required: false,
+    approved_at: "2025-12-01T00:00:00Z",
     petroleum_reference_sources: {
       id: SOURCE,
       issuing_authority: "GRA",
@@ -176,6 +186,7 @@ function policy(id: string, componentId: string, productId: string, accountId: s
     adjustment_debit_account_id: null,
     source_journal_reference: "SRC-1",
     purchase_evidence_reference: null,
+    approved_at: "2025-12-01T00:00:00Z",
   }
 }
 
@@ -318,6 +329,9 @@ describe("statutory workpaper builder", () => {
       { id: "je7", date: "2026-01-18", reference_type: "petroleum_batch" },
       { id: "je8", date: "2026-01-19", reference_type: "reversal", reverses_entry_id: "je7" }
     )
+    db.journal_entry_lines.push(
+      { id: "jl7", journal_entry_id: "je7", account_id: ACC_LIAB, debit: "0", credit: "70.00" }
+    )
     const preview = await buildStatutoryWorkpaper(
       fakeSupabase(db) as any,
       BUSINESS,
@@ -371,6 +385,54 @@ describe("statutory workpaper builder", () => {
       "No approved statutory obligation configuration"
     )
     expect(preview.status).toBe("incomplete")
+  })
+
+  it("does not substitute a later-approved retroactive rule for a historical batch", async () => {
+    const db = database()
+    const laterRule = rule("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeee9", SPT, P2)
+    laterRule.version = 2
+    laterRule.fixed_amount = "99.000000"
+    laterRule.approved_at = "2026-06-01T00:00:00Z"
+    db.petroleum_tax_rules.push(laterRule)
+    const preview = await buildStatutoryWorkpaper(
+      fakeSupabase(db) as any,
+      BUSINESS,
+      "2026-01-01",
+      "2026-01-31"
+    )
+    const historical = preview.lines.find(
+      (line) => line.component_code === "SPT" && line.product_code === "AGO"
+    )
+    expect(historical?.rule_version).toBe(1)
+    expect(historical?.calculated_amount).toBe("100.00")
+  })
+
+  it("blocks a historical batch when no rule was approved by its transaction date", async () => {
+    const db = database()
+    for (const row of db.petroleum_tax_rules) {
+      if (row.product_id === P2) row.approved_at = "2026-06-01T00:00:00Z"
+    }
+    const preview = await buildStatutoryWorkpaper(
+      fakeSupabase(db) as any,
+      BUSINESS,
+      "2026-01-01",
+      "2026-01-31"
+    )
+    expect(preview.missing_info.join(" ")).toContain("no approved rule applies")
+  })
+
+  it("blocks when the posted journal liability does not agree with the approved snapshot", async () => {
+    const db = database()
+    const line = db.journal_entry_lines.find((entry) => entry.journal_entry_id === "je1")
+    if (!line) throw new Error("fixture missing")
+    line.credit = "90.00"
+    const preview = await buildStatutoryWorkpaper(
+      fakeSupabase(db) as any,
+      BUSINESS,
+      "2026-01-01",
+      "2026-01-31"
+    )
+    expect(preview.missing_info.join(" ")).toContain("does not agree with the approved component total")
   })
 
   it("resolves the historical liability configuration effective on the date", () => {

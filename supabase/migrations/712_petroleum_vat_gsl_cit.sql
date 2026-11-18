@@ -2473,6 +2473,11 @@ DECLARE
   v_required_input_adjustment NUMERIC(18,2) := 0;
   v_input_difference NUMERIC(18,2) := 0;
   v_adjustment_difference NUMERIC(18,2) := 0;
+  v_ledger JSONB := '[]'::jsonb;
+  v_ledger_input NUMERIC(18,2) := 0;
+  v_ledger_output NUMERIC(18,2) := 0;
+  v_return_output_base NUMERIC(18,2) := 0;
+  v_return_output_difference NUMERIC(18,2) := 0;
   v_output_base NUMERIC(18,2) := 0;
   v_output_difference NUMERIC(18,2) := 0;
   v_output_recognized BOOLEAN := FALSE;
@@ -2519,7 +2524,8 @@ BEGIN
         'required_input_adjustment', 0,
         'input_adjustment_difference', 0,
         'input_tax_difference', 0,
-        'output_tax_difference', 0
+        'output_tax_difference', 0,
+        'return_output_difference', 0
       ),
       'output_recognized', TRUE,
       'reconciled', TRUE,
@@ -2553,12 +2559,22 @@ BEGIN
     v_reasons := v_reasons || to_jsonb(
       'No VAT return exists for this period; create the return before reconciling.'::text);
   ELSE
-    v_base_input := ROUND(
-      COALESCE(v_return.total_input_tax, 0) - COALESCE(v_return.input_adjustment, 0), 2);
+    -- Reconcile to the current ledger, not to a stored total whose inclusion of
+    -- input_adjustment differs between Finza VAT calculation versions. The
+    -- ledger extractor is the same source used to calculate the return.
+    v_ledger := public.extract_tax_return_from_ledger(
+      v_workpaper.business_id, v_workpaper.period_start_date, v_workpaper.period_end_date);
+    SELECT
+      COALESCE(SUM(COALESCE((entry->>'period_debits')::NUMERIC, 0)), 0),
+      COALESCE(SUM(COALESCE((entry->>'period_credits')::NUMERIC, 0)), 0)
+    INTO v_ledger_input, v_ledger_output
+    FROM jsonb_array_elements(v_ledger) AS entry;
+
+    v_base_input := ROUND(v_ledger_input, 2);
     v_required_input_adjustment := ROUND(
       COALESCE(v_workpaper.recoverable_input_tax, 0) - v_base_input, 2);
     v_input_difference := ROUND(
-      COALESCE(v_return.total_input_tax, 0) - COALESCE(v_workpaper.recoverable_input_tax, 0), 2);
+      v_base_input + COALESCE(v_return.input_adjustment, 0) - COALESCE(v_workpaper.recoverable_input_tax, 0), 2);
     v_adjustment_difference := ROUND(
       COALESCE(v_return.input_adjustment, 0) - v_required_input_adjustment, 2);
 
@@ -2569,18 +2585,26 @@ BEGIN
     END IF;
     IF ABS(v_input_difference) > 0.01 THEN
       v_reasons := v_reasons || to_jsonb(format(
-        'VAT return input tax differs from the approved workpaper by %s after adjustment.',
+        'VAT return adjusted input tax differs from the approved workpaper by %s after adjustment.',
         v_input_difference));
     END IF;
 
-    v_output_base := ROUND(
-      COALESCE(v_return.total_output_tax, 0) - COALESCE(v_return.output_adjustment, 0), 2);
+    v_output_base := ROUND(v_ledger_output, 2);
     v_output_difference := ROUND(
       v_output_base - COALESCE(v_workpaper.existing_vat_output_tax, 0), 2);
     IF ABS(v_output_difference) > 0.01 THEN
       v_reasons := v_reasons || to_jsonb(format(
-        'VAT return output tax differs from the existing ledger figure recorded by the workpaper by %s.',
+        'Current ledger output tax differs from the existing ledger figure recorded by the workpaper by %s.',
         v_output_difference));
+    END IF;
+
+    v_return_output_base := ROUND(
+      COALESCE(v_return.total_output_tax, 0) - COALESCE(v_return.output_adjustment, 0), 2);
+    v_return_output_difference := ROUND(v_return_output_base - v_output_base, 2);
+    IF ABS(v_return_output_difference) > 0.01 THEN
+      v_reasons := v_reasons || to_jsonb(format(
+        'The VAT return output tax is stale against the current ledger by %s; recalculate the return before submission.',
+        v_return_output_difference));
     END IF;
   END IF;
 
@@ -2608,6 +2632,7 @@ BEGIN
       'input_adjustment', COALESCE(v_return.input_adjustment, 0),
       'total_input_tax', COALESCE(v_return.total_input_tax, 0),
       'ledger_input_tax', v_base_input,
+      'ledger_output_tax', v_output_base,
       'total_output_tax', COALESCE(v_return.total_output_tax, 0),
       'output_adjustment', COALESCE(v_return.output_adjustment, 0),
       'net_vat_payable', COALESCE(v_return.net_vat_payable, 0),
@@ -2617,7 +2642,8 @@ BEGIN
       'required_input_adjustment', v_required_input_adjustment,
       'input_adjustment_difference', v_adjustment_difference,
       'input_tax_difference', v_input_difference,
-      'output_tax_difference', v_output_difference
+      'output_tax_difference', v_output_difference,
+      'return_output_difference', v_return_output_difference
     ),
     'output_recognized', v_output_recognized,
     'reconciled', jsonb_array_length(v_reasons) = 0,

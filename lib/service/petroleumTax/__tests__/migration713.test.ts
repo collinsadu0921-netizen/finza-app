@@ -73,6 +73,13 @@ describe("Stage 09 controls", () => {
     expect(sql).toMatch(/created_by = p_approved_by/)
   })
 
+  it("revalidates the approved workpaper at filing time", () => {
+    expect(sql).toMatch(/p_expected_fingerprint TEXT DEFAULT NULL/)
+    expect(sql).toMatch(/PETROLEUM_STATUTORY_WORKPAPER_STALE/)
+    expect(sql).toMatch(/before filing/)
+    expect(sql).toMatch(/before amending the filing/)
+  })
+
   it("rejects filing amounts that differ from the approved recognised liability", () => {
     expect(sql).toMatch(/PETROLEUM_STATUTORY_FILING_AMOUNT_MISMATCH/)
     expect(sql).toMatch(/ABS\(v_recognized - p_filed_amount\) > 0\.01/)

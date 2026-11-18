@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
 
     if (error) {
       console.error("POST /api/service/petroleum-tax/admin/rules/approve error:", error)
-      return petroleumTaxRuleRpcErrorResponse(error)
+      return petroleumTaxRuleRpcErrorResponse(error) ?? NextResponse.json({ error: "Internal error" }, { status: 500 })
     }
 
     const rule = Array.isArray(data) ? data[0] : data

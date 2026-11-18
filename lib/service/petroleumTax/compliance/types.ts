@@ -172,6 +172,7 @@ export type VatReturnReconciliation = {
     input_adjustment: number | string
     total_input_tax: number | string
     ledger_input_tax: number | string
+    ledger_output_tax: number | string
     total_output_tax: number | string
     output_adjustment: number | string
     net_vat_payable: number | string
@@ -182,6 +183,7 @@ export type VatReturnReconciliation = {
     input_adjustment_difference: number | string
     input_tax_difference: number | string
     output_tax_difference: number | string
+    return_output_difference: number | string
   }
   output_recognized: boolean
   reconciled: boolean

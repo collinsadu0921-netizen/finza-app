@@ -847,6 +847,7 @@ CREATE OR REPLACE FUNCTION public.record_petroleum_statutory_filing(
   p_filing_authority TEXT DEFAULT NULL,
   p_evidence_reference TEXT DEFAULT NULL,
   p_notes TEXT DEFAULT NULL,
+  p_expected_fingerprint TEXT DEFAULT NULL,
   p_actor UUID DEFAULT NULL
 )
 RETURNS TABLE (filing_id UUID, status TEXT, version INTEGER)
@@ -871,6 +872,10 @@ BEGIN
     v_workpaper.business_id, p_actor, 'record a petroleum statutory filing');
   IF v_workpaper.status <> 'approved' THEN
     RAISE EXCEPTION 'PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID: filing requires an approved workpaper';
+  END IF;
+  IF p_expected_fingerprint IS NULL
+     OR p_expected_fingerprint IS DISTINCT FROM v_workpaper.source_fingerprint THEN
+    RAISE EXCEPTION 'PETROLEUM_STATUTORY_WORKPAPER_STALE: the workpaper source changed after approval; rebuild and re-approve it before filing';
   END IF;
   IF p_component_id IS NULL OR p_filed_amount IS NULL OR p_filed_amount <= 0
      OR p_filing_date IS NULL
@@ -952,6 +957,7 @@ CREATE OR REPLACE FUNCTION public.amend_petroleum_statutory_filing(
   p_filing_authority TEXT DEFAULT NULL,
   p_evidence_reference TEXT DEFAULT NULL,
   p_notes TEXT DEFAULT NULL,
+  p_expected_fingerprint TEXT DEFAULT NULL,
   p_actor UUID DEFAULT NULL
 )
 RETURNS TABLE (filing_id UUID, status TEXT, version INTEGER)
@@ -991,6 +997,10 @@ BEGIN
     WHERE w.id = v_old.workpaper_id;
   IF v_workpaper.status <> 'approved' THEN
     RAISE EXCEPTION 'PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID: the linked workpaper is not approved';
+  END IF;
+  IF p_expected_fingerprint IS NULL
+     OR p_expected_fingerprint IS DISTINCT FROM v_workpaper.source_fingerprint THEN
+    RAISE EXCEPTION 'PETROLEUM_STATUTORY_WORKPAPER_STALE: the workpaper source changed after approval; rebuild and re-approve it before amending the filing';
   END IF;
 
   SELECT COALESCE(SUM(l.recognized_liability), 0) INTO v_recognized
@@ -1180,8 +1190,8 @@ REVOKE ALL ON FUNCTION public.approve_petroleum_statutory_obligation_config(UUID
 REVOKE ALL ON FUNCTION public.save_petroleum_statutory_workpaper(UUID, DATE, DATE, TEXT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, JSONB, JSONB, JSONB, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.submit_petroleum_statutory_workpaper(UUID, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.approve_petroleum_statutory_workpaper(UUID, UUID, TEXT) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.record_petroleum_statutory_filing(UUID, UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.amend_petroleum_statutory_filing(UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.record_petroleum_statutory_filing(UUID, UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.amend_petroleum_statutory_filing(UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.mark_petroleum_statutory_amendment_required(UUID, TEXT, TEXT, UUID) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.record_petroleum_statutory_payment(UUID, UUID, UUID, TEXT, NUMERIC, DATE, TEXT, TEXT, UUID, UUID) FROM PUBLIC, anon, authenticated;
 
@@ -1190,7 +1200,7 @@ GRANT EXECUTE ON FUNCTION public.approve_petroleum_statutory_obligation_config(U
 GRANT EXECUTE ON FUNCTION public.save_petroleum_statutory_workpaper(UUID, DATE, DATE, TEXT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, JSONB, JSONB, JSONB, JSONB, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.submit_petroleum_statutory_workpaper(UUID, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.approve_petroleum_statutory_workpaper(UUID, UUID, TEXT) TO service_role;
-GRANT EXECUTE ON FUNCTION public.record_petroleum_statutory_filing(UUID, UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID) TO service_role;
-GRANT EXECUTE ON FUNCTION public.amend_petroleum_statutory_filing(UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.record_petroleum_statutory_filing(UUID, UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, UUID) TO service_role;
+GRANT EXECUTE ON FUNCTION public.amend_petroleum_statutory_filing(UUID, NUMERIC, DATE, TEXT, TEXT, TEXT, TEXT, TEXT, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.mark_petroleum_statutory_amendment_required(UUID, TEXT, TEXT, UUID) TO service_role;
 GRANT EXECUTE ON FUNCTION public.record_petroleum_statutory_payment(UUID, UUID, UUID, TEXT, NUMERIC, DATE, TEXT, TEXT, UUID, UUID) TO service_role;

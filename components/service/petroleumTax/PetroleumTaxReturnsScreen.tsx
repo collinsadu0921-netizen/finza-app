@@ -28,7 +28,7 @@ function statusClass(status: string): string {
   if (["approved", "filed", "settled", "ready"].includes(status)) {
     return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200"
   }
-  if (["draft", "pending_review", "partially_paid", "amendment_required", "incomplete"].includes(status)) {
+  if (["draft", "pending_review", "partially_paid", "evidence_recorded", "amendment_required", "incomplete"].includes(status)) {
     return "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200"
   }
   if (["superseded", "amended", "not_filed", "not_applicable"].includes(status)) {
@@ -359,7 +359,7 @@ export default function PetroleumTaxReturnsScreen({ businessId, dataset }: Props
             <div className="mt-4 overflow-x-auto">
               <table className="min-w-full text-left text-xs">
                 <thead className="text-gray-500 dark:text-gray-400">
-                  <tr><th className="py-2 pr-3">Component</th><th className="py-2 pr-3">Due date</th><th className="py-2 pr-3">Filing</th><th className="py-2 pr-3 text-right">Filed</th><th className="py-2 pr-3 text-right">Paid</th><th className="py-2 pr-3 text-right">Outstanding</th><th className="py-2 pr-3">Payment</th><th className="py-2">Actions</th></tr>
+                  <tr><th className="py-2 pr-3">Component</th><th className="py-2 pr-3">Due date</th><th className="py-2 pr-3">Filing</th><th className="py-2 pr-3 text-right">Filed</th><th className="py-2 pr-3 text-right">Evidence paid</th><th className="py-2 pr-3 text-right">Linked payment</th><th className="py-2 pr-3 text-right">Outstanding</th><th className="py-2 pr-3">Payment</th><th className="py-2">Actions</th></tr>
                 </thead>
                 <tbody>
                   {selected.components.map((component) => (
@@ -369,8 +369,9 @@ export default function PetroleumTaxReturnsScreen({ businessId, dataset }: Props
                       <td className="py-2 pr-3">{component.filing_status}{component.filing_reference && <div className="text-gray-400">{component.filing_reference}</div>}</td>
                       <td className="py-2 pr-3 text-right">{formatAmount(component.filed_amount)}</td>
                       <td className="py-2 pr-3 text-right">{formatAmount(component.paid_amount)}</td>
+                      <td className="py-2 pr-3 text-right">{formatAmount(component.linked_paid_amount)}</td>
                       <td className="py-2 pr-3 text-right">{formatAmount(component.outstanding)}</td>
-                      <td className="py-2 pr-3">{component.payment_status}</td>
+                      <td className="py-2 pr-3">{component.payment_status}{component.linked_paid_amount !== "0.00" && <div className="text-gray-400">{component.payment_reconciled ? "bank reconciled" : "journal linked, not bank reconciled"}</div>}</td>
                       <td className="py-2 space-x-2 whitespace-nowrap">
                         {component.filing_id ? (
                           <>

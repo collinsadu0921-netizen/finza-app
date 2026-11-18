@@ -205,8 +205,10 @@ export type StatutoryComponentStatus = {
   filing_date: string | null
   due_date: string | null
   paid_amount: string
+  linked_paid_amount: string
+  payment_reconciled: boolean
   outstanding: string
-  payment_status: "outstanding" | "partially_paid" | "settled" | "not_applicable"
+  payment_status: "outstanding" | "evidence_recorded" | "partially_paid" | "settled" | "not_applicable"
   required_document_codes: string[]
   evidence_reference: string | null
   responsible_entity: string | null

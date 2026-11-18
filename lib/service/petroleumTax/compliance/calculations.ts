@@ -368,10 +368,11 @@ export function calculateVatReturnReconciliation(params: {
     recoverableInputTax: number
   } | null
   vatReturn: {
-    totalInputTax: number
     inputAdjustment: number
     totalOutputTax: number
     outputAdjustment: number
+    ledgerInputTax: number
+    ledgerOutputTax: number
   } | null
 }): VatReturnReconciliationResult {
   const reasons: string[] = []
@@ -416,10 +417,7 @@ export function calculateVatReturnReconciliation(params: {
     reasons.push("No VAT return exists for this period; create the return before reconciling.")
   } else {
     const vatReturn = params.vatReturn
-    const ledgerInputTax = roundHalfUp(
-      vatReturn.totalInputTax - vatReturn.inputAdjustment,
-      2
-    )
+    const ledgerInputTax = roundHalfUp(vatReturn.ledgerInputTax, 2)
     requiredInputAdjustment = roundHalfUp(
       workpaper.recoverableInputTax - ledgerInputTax,
       2
@@ -429,11 +427,15 @@ export function calculateVatReturnReconciliation(params: {
       2
     )
     inputTaxDifference = roundHalfUp(
-      vatReturn.totalInputTax - workpaper.recoverableInputTax,
+      ledgerInputTax + vatReturn.inputAdjustment - workpaper.recoverableInputTax,
       2
     )
     outputTaxDifference = roundHalfUp(
-      vatReturn.totalOutputTax - vatReturn.outputAdjustment - workpaper.existingVatOutputTax,
+      vatReturn.ledgerOutputTax - workpaper.existingVatOutputTax,
+      2
+    )
+    const returnOutputDifference = roundHalfUp(
+      vatReturn.totalOutputTax - vatReturn.outputAdjustment - vatReturn.ledgerOutputTax,
       2
     )
     if (Math.abs(inputAdjustmentDifference) > 0.01) {
@@ -443,12 +445,17 @@ export function calculateVatReturnReconciliation(params: {
     }
     if (Math.abs(inputTaxDifference) > 0.01) {
       reasons.push(
-        `VAT return input tax differs from the approved workpaper by ${inputTaxDifference} after adjustment.`
+        `VAT return adjusted input tax differs from the approved workpaper by ${inputTaxDifference} after adjustment.`
       )
     }
     if (Math.abs(outputTaxDifference) > 0.01) {
       reasons.push(
-        `VAT return output tax differs from the existing ledger figure recorded by the workpaper by ${outputTaxDifference}.`
+        `Current ledger output tax differs from the existing ledger figure recorded by the workpaper by ${outputTaxDifference}.`
+      )
+    }
+    if (Math.abs(returnOutputDifference) > 0.01) {
+      reasons.push(
+        `The VAT return output tax is stale against the current ledger by ${returnOutputDifference}; recalculate the return before submission.`
       )
     }
   }

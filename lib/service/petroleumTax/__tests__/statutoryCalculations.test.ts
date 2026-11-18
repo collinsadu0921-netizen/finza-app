@@ -33,29 +33,36 @@ describe("statutory due dates", () => {
 describe("statutory outstanding balances", () => {
   it("separates payments, credits and signed adjustments", () => {
     const partial = calculateOutstanding("1000.00", [
-      { entry_type: "payment", amount: "400.00" },
-      { entry_type: "credit", amount: "100.00" },
+      { entry_type: "payment", amount: "400.00", journal_entry_id: "je-1" },
+      { entry_type: "credit", amount: "100.00", journal_entry_id: "je-2" },
     ])
     expect(partial.paid).toBe("500.00")
+    expect(partial.linkedPaid).toBe("500.00")
     expect(partial.outstanding).toBe("500.00")
     expect(partial.paymentStatus).toBe("partially_paid")
 
     const adjusted = calculateOutstanding("1000.00", [
-      { entry_type: "payment", amount: "400.00" },
+      { entry_type: "payment", amount: "400.00", journal_entry_id: "je-1" },
       { entry_type: "adjustment", amount: "-50.00" },
     ])
     expect(adjusted.outstanding).toBe("650.00")
 
     const settled = calculateOutstanding("100.00", [
-      { entry_type: "payment", amount: "100.00" },
+      { entry_type: "payment", amount: "100.00", journal_entry_id: "je-1" },
     ])
     expect(settled.outstanding).toBe("0.00")
     expect(settled.paymentStatus).toBe("settled")
+
+    const evidenceOnly = calculateOutstanding("100.00", [
+      { entry_type: "payment", amount: "100.00" },
+    ])
+    expect(evidenceOnly.outstanding).toBe("0.00")
+    expect(evidenceOnly.paymentStatus).toBe("evidence_recorded")
   })
 
   it("never reports a negative outstanding balance", () => {
     const result = calculateOutstanding("100.00", [
-      { entry_type: "payment", amount: "150.00" },
+      { entry_type: "payment", amount: "150.00", journal_entry_id: "je-1" },
     ])
     expect(result.outstanding).toBe("0.00")
     expect(result.paymentStatus).toBe("settled")

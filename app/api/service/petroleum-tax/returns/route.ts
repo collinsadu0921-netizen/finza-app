@@ -306,6 +306,41 @@ export async function POST(request: NextRequest) {
       if (!UUID_PATTERN.test(workpaperId) || !UUID_PATTERN.test(componentId)) {
         return NextResponse.json({ error: "workpaper_id and component_id are required" }, { status: 400 })
       }
+      const { data: stored, error: storedError } = await admin
+        .from("petroleum_statutory_workpapers")
+        .select("id, business_id, period_start_date, period_end_date, source_fingerprint, status")
+        .eq("id", workpaperId)
+        .eq("business_id", businessId)
+        .maybeSingle()
+      if (storedError || !stored) {
+        return NextResponse.json({ error: "Statutory workpaper not found" }, { status: 404 })
+      }
+      if (stored.status !== "approved") {
+        return NextResponse.json(
+          {
+            error:
+              "PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID: filing requires an approved workpaper",
+            code: "PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID",
+          },
+          { status: 409 }
+        )
+      }
+      const current = await buildStatutoryWorkpaper(
+        admin,
+        businessId,
+        stored.period_start_date,
+        stored.period_end_date
+      )
+      if (current.source_fingerprint !== stored.source_fingerprint) {
+        return NextResponse.json(
+          {
+            error:
+              "PETROLEUM_STATUTORY_WORKPAPER_STALE: the workpaper source changed after approval; rebuild and re-approve it before filing",
+            code: "STALE",
+          },
+          { status: 409 }
+        )
+      }
       const { data, error } = await admin.rpc("record_petroleum_statutory_filing", {
         p_workpaper_id: workpaperId,
         p_component_id: componentId,
@@ -315,6 +350,7 @@ export async function POST(request: NextRequest) {
         p_filing_authority: text(body.filing_authority),
         p_evidence_reference: text(body.evidence_reference),
         p_notes: text(body.notes) || null,
+        p_expected_fingerprint: current.source_fingerprint,
         p_actor: user.id,
       })
       if (error) return complianceErrorResponse(error)
@@ -326,6 +362,49 @@ export async function POST(request: NextRequest) {
     } else if (action === "amend_filing") {
       const filingId = text(body.filing_id)
       if (!UUID_PATTERN.test(filingId)) return NextResponse.json({ error: "Missing filing_id" }, { status: 400 })
+      const { data: filing, error: filingError } = await admin
+        .from("petroleum_statutory_filings")
+        .select("id, business_id, workpaper_id")
+        .eq("id", filingId)
+        .eq("business_id", businessId)
+        .maybeSingle()
+      if (filingError || !filing) {
+        return NextResponse.json({ error: "Statutory filing not found" }, { status: 404 })
+      }
+      const { data: stored, error: storedError } = await admin
+        .from("petroleum_statutory_workpapers")
+        .select("id, period_start_date, period_end_date, source_fingerprint, status")
+        .eq("id", filing.workpaper_id)
+        .maybeSingle()
+      if (storedError || !stored) {
+        return NextResponse.json({ error: "Statutory workpaper not found" }, { status: 404 })
+      }
+      if (stored.status !== "approved") {
+        return NextResponse.json(
+          {
+            error:
+              "PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID: the linked workpaper is not approved",
+            code: "PETROLEUM_STATUTORY_WORKPAPER_STATUS_INVALID",
+          },
+          { status: 409 }
+        )
+      }
+      const current = await buildStatutoryWorkpaper(
+        admin,
+        businessId,
+        stored.period_start_date,
+        stored.period_end_date
+      )
+      if (current.source_fingerprint !== stored.source_fingerprint) {
+        return NextResponse.json(
+          {
+            error:
+              "PETROLEUM_STATUTORY_WORKPAPER_STALE: the workpaper source changed after approval; rebuild and re-approve it before amending the filing",
+            code: "STALE",
+          },
+          { status: 409 }
+        )
+      }
       const { data, error } = await admin.rpc("amend_petroleum_statutory_filing", {
         p_filing_id: filingId,
         p_filed_amount: num(body.filed_amount),
@@ -334,6 +413,7 @@ export async function POST(request: NextRequest) {
         p_filing_authority: text(body.filing_authority),
         p_evidence_reference: text(body.evidence_reference),
         p_notes: text(body.notes) || null,
+        p_expected_fingerprint: current.source_fingerprint,
         p_actor: user.id,
       })
       if (error) return complianceErrorResponse(error)

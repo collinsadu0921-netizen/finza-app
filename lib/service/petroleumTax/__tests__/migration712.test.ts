@@ -186,6 +186,10 @@ describe("Stage 08 accounting and security guards", () => {
     expect(sql).toMatch(/PETROLEUM_VAT_RETURN_NOT_RECONCILED/)
     expect(sql).toMatch(/source_fingerprint TEXT NOT NULL/)
     expect(sql).toMatch(/finza_petroleum_vat_source_fingerprint/)
+    expect(sql).toMatch(/extract_tax_return_from_ledger/)
+    expect(sql).toMatch(/ledger_input_tax/)
+    expect(sql).toMatch(/return_output_difference/)
+    expect(sql).not.toMatch(/total_input_tax, 0\) - COALESCE\(v_return\.input_adjustment/)
   })
 
   it("uses strict 5%/95% style boundaries from approved configuration", () => {

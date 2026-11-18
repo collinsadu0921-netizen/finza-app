@@ -137,7 +137,7 @@ export async function POST(request: NextRequest) {
 
     if (error) {
       console.error("POST /api/service/petroleum-tax/policies error:", error)
-      return petroleumTaxRuleRpcErrorResponse(error)
+      return petroleumTaxRuleRpcErrorResponse(error) ?? NextResponse.json({ error: "Internal error" }, { status: 500 })
     }
 
     const policy = Array.isArray(data) ? data[0] : data

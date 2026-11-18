@@ -84,23 +84,52 @@ export function filingStatusFromRecords(filings: Array<{ status: string; version
   return { status }
 }
 
+export type StatutoryPaymentStatus =
+  | "outstanding"
+  | "evidence_recorded"
+  | "partially_paid"
+  | "settled"
+
 /** Outstanding = base liability - payments - credits - signed adjustments. */
 export function calculateOutstanding(
   base: string | number,
-  entries: Array<{ entry_type: "payment" | "credit" | "adjustment"; amount: string | number }>
-): { paid: string; outstanding: string; paymentStatus: "outstanding" | "partially_paid" | "settled" } {
-  const paid = sumAmounts(
-    entries.map((entry) => entry.amount)
+  entries: Array<{
+    entry_type: "payment" | "credit" | "adjustment"
+    amount: string | number
+    journal_entry_id?: string | null
+  }>
+): {
+  paid: string
+  linkedPaid: string
+  outstanding: string
+  paymentStatus: StatutoryPaymentStatus
+} {
+  const paid = sumAmounts(entries.map((entry) => entry.amount))
+  const linkedPaid = sumAmounts(
+    entries
+      .filter((entry) => entry.journal_entry_id != null)
+      .map((entry) => entry.amount)
   )
   const outstanding = Math.max(Number(subtractAmounts(base, paid)), 0)
   const outstandingString = outstanding.toFixed(2)
-  const paymentStatus =
-    compareDecimalStrings(outstandingString, "0", 2) <= 0
-      ? "settled"
-      : isMaterialAmount(paid)
-        ? "partially_paid"
-        : "outstanding"
-  return { paid, outstanding: outstandingString, paymentStatus }
+  const baseNumber = Number(base)
+  let paymentStatus: StatutoryPaymentStatus
+  if (compareDecimalStrings(outstandingString, "0", 2) <= 0) {
+    // Evidence can fully cover the balance without any linked financial
+    // payment. That is not a financially settled obligation.
+    paymentStatus =
+      Number(linkedPaid) + STATUTORY_AMOUNT_TOLERANCE >= baseNumber &&
+      isMaterialAmount(linkedPaid)
+        ? "settled"
+        : "evidence_recorded"
+  } else if (isMaterialAmount(linkedPaid)) {
+    paymentStatus = "partially_paid"
+  } else if (isMaterialAmount(paid)) {
+    paymentStatus = "evidence_recorded"
+  } else {
+    paymentStatus = "outstanding"
+  }
+  return { paid, linkedPaid, outstanding: outstandingString, paymentStatus }
 }
 
 /**

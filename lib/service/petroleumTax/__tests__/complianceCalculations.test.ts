@@ -268,10 +268,11 @@ describe("VAT workpaper-to-return reconciliation", () => {
         recoverableInputTax: 600,
       },
       vatReturn: {
-        totalInputTax: 1000,
+        ledgerInputTax: 1000,
         inputAdjustment: 0,
         totalOutputTax: 0,
         outputAdjustment: 0,
+        ledgerOutputTax: 0,
       },
     })
     expect(result.requiredInputAdjustment).toBe(-400)
@@ -290,10 +291,11 @@ describe("VAT workpaper-to-return reconciliation", () => {
         recoverableInputTax: 600,
       },
       vatReturn: {
-        totalInputTax: 600,
+        ledgerInputTax: 600,
         inputAdjustment: 0,
         totalOutputTax: 750,
         outputAdjustment: 0,
+        ledgerOutputTax: 750,
       },
     })
     expect(result.requiredInputAdjustment).toBe(0)
@@ -311,10 +313,11 @@ describe("VAT workpaper-to-return reconciliation", () => {
         recoverableInputTax: 0,
       },
       vatReturn: {
-        totalInputTax: 0,
+        ledgerInputTax: 0,
         inputAdjustment: 0,
         totalOutputTax: 0,
         outputAdjustment: 0,
+        ledgerOutputTax: 0,
       },
     })
     expect(result.reconciled).toBe(false)
@@ -325,10 +328,11 @@ describe("VAT workpaper-to-return reconciliation", () => {
     const result = calculateVatReturnReconciliation({
       workpaper: null,
       vatReturn: {
-        totalInputTax: 100,
+        ledgerInputTax: 100,
         inputAdjustment: 0,
         totalOutputTax: 150,
         outputAdjustment: 0,
+        ledgerOutputTax: 150,
       },
     })
     expect(result.reconciled).toBe(true)
