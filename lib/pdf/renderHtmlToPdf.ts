@@ -156,6 +156,16 @@ function isRecoverableBrowserError(message: string): boolean {
   )
 }
 
+export type RenderHtmlToPdfOptions = {
+  displayHeaderFooter?: boolean
+  footerTemplate?: string
+  headerTemplate?: string
+  margin?: { top?: string; right?: string; bottom?: string; left?: string }
+  scale?: number
+  /** Proposal exports need print media so Chromium repeats table headers. */
+  mediaType?: "screen" | "print"
+}
+
 /**
  * Renders full HTML document string to a PDF buffer (A4, print backgrounds).
  * On Vercel, uses @sparticuz/chromium; locally uses system Chrome/Chromium.
@@ -164,20 +174,68 @@ function isRecoverableBrowserError(message: string): boolean {
  *
  * Vercel: see `ensureSparticuzChromiumEnvForNonLambdaServerless` — required so Sparticuz extracts NSS libs.
  */
-export async function renderHtmlToPdfBuffer(html: string): Promise<Buffer> {
+export async function renderHtmlToPdfBuffer(
+  html: string,
+  options?: RenderHtmlToPdfOptions
+): Promise<Buffer> {
   const renderOnce = async (): Promise<Buffer> => {
     const browser = await getOrCreateSharedBrowser()
     const page = await browser.newPage()
     try {
-      // Use screen styles for PDF — emulateMediaType("print") applies @media print rules that
-      // can clip or omit blocks (e.g. quote terms below totals) in headless Chromium page.pdf().
-      await page.emulateMediaType("screen")
+      // Proposals use print media so Chromium repeats table headers. Other
+      // documents keep the legacy screen path to avoid changing their output.
+      await page.emulateMediaType(options?.mediaType ?? "screen")
       await page.setContent(html, { waitUntil: "load", timeout: 45_000 })
+      // Proposal PDFs use Gelasio for editorial serif typography because the
+      // serverless Chromium image only ships Open Sans. Wait for the webfont
+      // before printing so Chromium does not embed a sans fallback.
+      await page.evaluate(async () => {
+        try {
+          await Promise.all([
+            document.fonts.load("400 12pt Gelasio"),
+            document.fonts.load("600 12pt Gelasio"),
+            document.fonts.load("italic 400 12pt Gelasio"),
+          ])
+          await document.fonts.ready
+        } catch {
+          /* fall back to the declared system stack */
+        }
+      })
+      // Wait for every image to finish loading and decoding before printing.
+      // Failed images resolve too, so a broken URL cannot block the export.
+      await page.evaluate(async () => {
+        const images = Array.from(document.images)
+        await Promise.all(
+          images.map(async (image) => {
+            if (!image.complete) {
+              await new Promise<void>((resolve) => {
+                const done = () => resolve()
+                image.addEventListener("load", done, { once: true })
+                image.addEventListener("error", done, { once: true })
+              })
+            }
+            try {
+              await image.decode()
+            } catch {
+              /* broken or unsupported image: leave the fallback markup in place */
+            }
+          })
+        )
+      })
+      const margin = {
+        top: options?.margin?.top ?? "8mm",
+        right: options?.margin?.right ?? "8mm",
+        bottom: options?.margin?.bottom ?? "8mm",
+        left: options?.margin?.left ?? "8mm",
+      }
       const pdf = await page.pdf({
         format: "A4",
         printBackground: true,
-        margin: { top: "8mm", right: "8mm", bottom: "8mm", left: "8mm" },
-        scale: 0.88,
+        margin,
+        scale: options?.scale ?? 0.88,
+        displayHeaderFooter: Boolean(options?.displayHeaderFooter || options?.footerTemplate || options?.headerTemplate),
+        headerTemplate: options?.headerTemplate ?? "<span></span>",
+        footerTemplate: options?.footerTemplate ?? "<span></span>",
       })
       return Buffer.from(pdf)
     } finally {

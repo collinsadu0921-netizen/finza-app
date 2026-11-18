@@ -25,7 +25,7 @@ type ProposalDbRow = ProposalRow & {
 
 export async function GET(
   _request: NextRequest,
-  { params }: { params: Promise<{ token: string }> | { token: string } }
+  { params }: { params: Promise<{ token: string }> }
 ) {
   try {
     const { token: raw } = await Promise.resolve(params)
@@ -42,7 +42,7 @@ export async function GET(
     const { data: proposal, error: pErr } = await admin
       .from("proposals")
       .select(
-        "id, business_id, customer_id, title, proposal_number, status, template_id, sections, pricing_mode, pricing_payload, currency_code, public_token, expires_at, viewed_at, sent_at, accepted_at, rejected_at, rejected_reason, created_at"
+        "id, business_id, customer_id, title, proposal_number, status, template_id, brand_accent_color, cover_asset_id, typography, sections, pricing_mode, pricing_payload, currency_code, public_token, expires_at, viewed_at, sent_at, accepted_at, rejected_at, rejected_reason, created_at"
       )
       .eq("public_token", token)
       .is("deleted_at", null)
@@ -69,7 +69,7 @@ export async function GET(
     const { data: fresh } = await admin
       .from("proposals")
       .select(
-        "status, viewed_at, sent_at, accepted_at, rejected_at, rejected_reason, title, proposal_number, template_id, sections, pricing_mode, pricing_payload, currency_code, public_token"
+        "status, viewed_at, sent_at, accepted_at, rejected_at, rejected_reason, title, proposal_number, template_id, brand_accent_color, cover_asset_id, typography, sections, pricing_mode, pricing_payload, currency_code, public_token, created_at, expires_at"
       )
       .eq("id", p.id)
       .single()
@@ -114,7 +114,7 @@ export async function GET(
 
     const { data: assetsRaw } = await admin
       .from("proposal_assets")
-      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path")
+      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path, metadata")
       .eq("proposal_id", merged.id)
       .order("sort_order", { ascending: true })
 

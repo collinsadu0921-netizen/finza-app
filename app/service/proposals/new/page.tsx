@@ -5,11 +5,14 @@ import { useRouter } from "next/navigation"
 import { supabase } from "@/lib/supabaseClient"
 import { getCurrentBusiness } from "@/lib/business"
 import { useSyncServiceBusinessIdInUrl } from "@/lib/navigation/serviceBusinessUrl"
+import { PROPOSAL_TEMPLATE_META, type ProposalTemplateId } from "@/lib/proposals/templates"
+import { ProposalTemplatePreview } from "@/components/proposals/ProposalTemplatePreview"
 
 export default function NewProposalPage() {
   const router = useRouter()
   const [businessId, setBusinessId] = useState<string | null>(null)
   const [title, setTitle] = useState("")
+  const [templateId, setTemplateId] = useState<ProposalTemplateId>("premium_v1")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
 
@@ -49,6 +52,7 @@ export default function NewProposalPage() {
         body: JSON.stringify({
           business_id: business.id,
           title: title.trim() || "Untitled proposal",
+          template_id: templateId,
         }),
       })
       const data = await res.json().catch(() => ({}))
@@ -71,9 +75,11 @@ export default function NewProposalPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-10 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+      <div className="mx-auto max-w-5xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <h1 className="text-xl font-bold text-slate-900">New proposal</h1>
-        <p className="mt-1 text-sm text-slate-500">Create a draft, then add sections and media.</p>
+        <p className="mt-1 text-sm text-slate-500">
+          Choose a document design, then add your content and branding in the editor.
+        </p>
         {error ? <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div> : null}
         <label className="mt-6 block text-sm font-medium text-slate-700">
           Title
@@ -84,6 +90,24 @@ export default function NewProposalPage() {
             placeholder="e.g. Website redesign"
           />
         </label>
+
+        <fieldset className="mt-6">
+          <legend className="text-sm font-medium text-slate-700">Design</legend>
+          <p className="mt-1 text-xs text-slate-500">
+            Each preview uses the same colours, typography and cover treatment as the client document.
+          </p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            {PROPOSAL_TEMPLATE_META.filter((template) => !template.legacy).map((template) => (
+              <ProposalTemplatePreview
+                key={template.id}
+                template={template}
+                selected={templateId === template.id}
+                onSelect={() => setTemplateId(template.id)}
+              />
+            ))}
+          </div>
+        </fieldset>
+
         <div className="mt-6 flex gap-3">
           <button
             type="button"

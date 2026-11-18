@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
 import { supabase } from "@/lib/supabaseClient"
 import { getCurrentBusiness } from "@/lib/business"
-import { ProposalDocumentView } from "@/components/proposals/ProposalDocumentView"
+import { ProposalReader } from "@/components/proposals/ProposalReader"
 import type { ProposalRenderModel } from "@/lib/proposals/renderModel"
 import type { PricingMode } from "@/lib/proposals/schema"
 import {
@@ -13,6 +13,7 @@ import {
   proposalConversionBlockReason,
   proposalStaffOutboundChannelsAllowed,
 } from "@/lib/proposals/proposalState"
+import { ExportButton, ExportLink } from "@/components/ui/ExportButton"
 
 export default function ProposalPreviewPage() {
   const params = useParams()
@@ -27,6 +28,7 @@ export default function ProposalPreviewPage() {
   const [copyTip, setCopyTip] = useState(false)
   const [pricingMode, setPricingMode] = useState<PricingMode>("none")
   const [convertedEstimateId, setConvertedEstimateId] = useState<string | null>(null)
+  const [convertedInvoiceId, setConvertedInvoiceId] = useState<string | null>(null)
   const [convertBusy, setConvertBusy] = useState(false)
   const [convertBanner, setConvertBanner] = useState("")
   const [customerId, setCustomerId] = useState("")
@@ -64,6 +66,7 @@ export default function ProposalPreviewPage() {
           public_token?: string
           pricing_mode?: PricingMode
           converted_estimate_id?: string | null
+          converted_invoice_id?: string | null
           customer_id?: string | null
           sent_at?: string | null
         } | undefined
@@ -73,6 +76,7 @@ export default function ProposalPreviewPage() {
         if (p?.status) setWorkflowStatus(p.status)
         if (p?.pricing_mode) setPricingMode(p.pricing_mode)
         setConvertedEstimateId((p?.converted_estimate_id as string) || null)
+        setConvertedInvoiceId((p?.converted_invoice_id as string) || null)
         setCustomerId((p?.customer_id as string) || "")
         setSentAt((p?.sent_at as string) || null)
       } catch (e: unknown) {
@@ -221,22 +225,18 @@ export default function ProposalPreviewPage() {
           <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Client document</p>
           <p className="mt-1 text-sm text-slate-600">Print or download for records. The public link is what you send to the client.</p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50"
-            >
+            <ExportButton variant="print" onClick={() => window.print()}>
               Print
-            </button>
+            </ExportButton>
             {pdfHref ? (
-              <a
+              <ExportLink
+                variant="pdf"
                 href={pdfHref}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-slate-800"
               >
                 Download PDF
-              </a>
+              </ExportLink>
             ) : (
               <span className="inline-flex items-center rounded-lg border border-dashed border-slate-200 px-4 py-2 text-sm text-slate-400">
                 Download PDF (loading…)
@@ -323,6 +323,14 @@ export default function ProposalPreviewPage() {
                 Open draft quote
               </a>
             ) : null}
+            {convertedInvoiceId ? (
+              <a
+                href={`/service/invoices/${convertedInvoiceId}/edit`}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                Open draft invoice
+              </a>
+            ) : null}
           </div>
         </section>
 
@@ -335,9 +343,25 @@ export default function ProposalPreviewPage() {
         {error ? <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div> : null}
       </div>
 
-      <div className="mx-auto mt-6 max-w-5xl print:mt-0 print:max-w-none">
+      <div className="mx-auto mt-6 max-w-6xl print:mt-0 print:max-w-none">
         {model ? (
-          <ProposalDocumentView model={model} variant="screen" previewLayout />
+          <ProposalReader
+            model={model}
+            mode="preview"
+            pdfHref={pdfHref}
+            acceptanceSlot={
+              <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+                <p className="font-semibold text-slate-900">{workflowStatus ? PROPOSAL_STATUS_LABEL[st] : "Draft"}</p>
+                <p className="mt-1">
+                  {st === "accepted"
+                    ? "The client accepted this proposal online."
+                    : st === "rejected"
+                      ? "The client declined this proposal online."
+                      : "Client acceptance and rejection are recorded through the public proposal link."}
+                </p>
+              </div>
+            }
+          />
         ) : !error ? (
           <div className="py-16 text-center text-slate-500 print:hidden">Loading…</div>
         ) : null}

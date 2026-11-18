@@ -13,11 +13,44 @@ import {
   PROPOSAL_STATUS_LABEL,
   proposalCanBeEditedByStaff,
   proposalConversionBlockReason,
+  proposalInvoiceConversionBlockReason,
   proposalStaffOutboundChannelsAllowed,
 } from "@/lib/proposals/proposalState"
 import { formatMoney } from "@/lib/money"
+import { ExportLink } from "@/components/ui/ExportButton"
+import {
+  PROPOSAL_TEMPLATE_META,
+  normalizeTemplateId,
+  type ProposalTemplateId,
+} from "@/lib/proposals/templates"
+import {
+  PROPOSAL_TYPOGRAPHY_OPTIONS,
+  defaultTypographyForTemplate,
+  normalizeAccentColor,
+  normalizeTypography,
+  type ProposalTypography,
+} from "@/lib/proposals/design"
+import { ProposalAiAssistant } from "./ProposalAiAssistant"
+import type { ProposalAiPreview, ProposalAiSnapshot } from "@/lib/proposals/ai/types"
+import { isGuidanceText } from "@/lib/proposals/guidance"
 
 type CustomerOpt = { id: string; name: string; email: string | null; phone: string | null; whatsapp_phone?: string | null }
+
+type CompanyProfile = {
+  id: string
+  name: string
+  legal_name: string | null
+  trading_name: string | null
+  address_street: string | null
+  address_city: string | null
+  address_region: string | null
+  address_country: string | null
+  phone: string | null
+  email: string | null
+  website: string | null
+  tin: string | null
+  logo_url: string | null
+}
 
 type AssetRow = {
   id: string
@@ -115,11 +148,16 @@ const BLOCK_LABEL: Record<ProposalSectionBlock["type"], string> = {
 
 /** Preset section titles → stored as H2 + paragraph (existing schema). */
 const PROPOSAL_SECTION_PRESETS = [
-  "Executive summary",
+  "Introduction",
+  "About the company",
+  "Client needs and project overview",
+  "Proposed solution",
   "Scope of work",
   "Deliverables",
-  "Timeline",
-  "Terms",
+  "Timeline and milestones",
+  "Portfolio",
+  "Investment and pricing",
+  "Terms and conditions",
   "Acceptance",
   "Custom text",
 ] as const
@@ -143,6 +181,35 @@ function segmentsFromSections(sections: ProposalSectionBlock[]): EditorSegment[]
     }
   }
   return out
+}
+
+type EditorChapterRange = {
+  start: number
+  end: number
+  title: string
+  hidden: boolean
+}
+
+/** H2 heading plus every following block until the next H2. */
+function chapterRangesFromSections(sections: ProposalSectionBlock[]): EditorChapterRange[] {
+  const ranges: EditorChapterRange[] = []
+  let i = 0
+  while (i < sections.length) {
+    const section = sections[i]
+    if (section.type !== "heading" || section.level !== 2) {
+      i += 1
+      continue
+    }
+    let end = i + 1
+    while (end < sections.length) {
+      const next = sections[end]
+      if (next.type === "heading" && next.level === 2) break
+      end += 1
+    }
+    ranges.push({ start: i, end, title: section.text.trim() || "Untitled chapter", hidden: section.hidden === true })
+    i = end
+  }
+  return ranges
 }
 
 export function ProposalEditorForm({
@@ -176,6 +243,10 @@ export function ProposalEditorForm({
   const [customNotes, setCustomNotes] = useState("")
   const [currencyCode, setCurrencyCode] = useState("")
   const [currencyOverride, setCurrencyOverride] = useState(false)
+  const [templateId, setTemplateId] = useState<ProposalTemplateId>("premium_v1")
+  const [accentColor, setAccentColor] = useState("")
+  const [typography, setTypography] = useState<ProposalTypography>("sans")
+  const [coverAssetId, setCoverAssetId] = useState("")
   const [workflowStatus, setWorkflowStatus] = useState("draft")
   const [viewedAt, setViewedAt] = useState<string | null>(null)
   const [sentAt, setSentAt] = useState<string | null>(null)
@@ -192,8 +263,16 @@ export function ProposalEditorForm({
   const [assets, setAssets] = useState<AssetRow[]>([])
   const [convertedEstimateId, setConvertedEstimateId] = useState<string | null>(null)
   const [convertedAt, setConvertedAt] = useState<string | null>(null)
+  const [convertedInvoiceId, setConvertedInvoiceId] = useState<string | null>(null)
+  const [convertedInvoiceAt, setConvertedInvoiceAt] = useState<string | null>(null)
   const [convertBusy, setConvertBusy] = useState(false)
   const [convertSuccess, setConvertSuccess] = useState("")
+  const [invoiceConvertBusy, setInvoiceConvertBusy] = useState(false)
+  const [invoiceConvertSuccess, setInvoiceConvertSuccess] = useState("")
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiNotice, setAiNotice] = useState("")
+  const [companyProfile, setCompanyProfile] = useState<CompanyProfile | null>(null)
+  const [companyProfileError, setCompanyProfileError] = useState("")
   const [catalogOptions, setCatalogOptions] = useState<CatalogOpt[]>([])
   const [catalogSearch, setCatalogSearch] = useState("")
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
@@ -324,6 +403,29 @@ export function ProposalEditorForm({
     }
   }, [proposalId, qs])
 
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = await fetch(
+          `/api/business/profile?business_id=${encodeURIComponent(businessId)}`,
+          { credentials: "same-origin" }
+        )
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || "Company profile unavailable")
+        if (!cancelled) {
+          setCompanyProfile(data.business as CompanyProfile)
+          setCompanyProfileError("")
+        }
+      } catch {
+        if (!cancelled) setCompanyProfileError("Company details could not be loaded from Settings.")
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [businessId])
+
   const applyProposalRow = useCallback(
     (p: Record<string, unknown>) => {
       setTitle((p.title as string) || "")
@@ -340,6 +442,15 @@ export function ProposalEditorForm({
         setCurrencyOverride(true)
         setCurrencyCode(rowCur)
       }
+      const rowTemplateId = normalizeTemplateId((p.template_id as string) || null)
+      setTemplateId(rowTemplateId)
+      setAccentColor(normalizeAccentColor((p.brand_accent_color as string) || "", ""))
+      setTypography(
+        p.typography
+          ? normalizeTypography(p.typography)
+          : defaultTypographyForTemplate(rowTemplateId)
+      )
+      setCoverAssetId((p.cover_asset_id as string) || "")
       setWorkflowStatus((p.status as string) || "draft")
       setViewedAt((p.viewed_at as string) || null)
       setSentAt((p.sent_at as string) || null)
@@ -349,6 +460,8 @@ export function ProposalEditorForm({
       setPublicToken((p.public_token as string) || null)
       setConvertedEstimateId((p.converted_estimate_id as string) || null)
       setConvertedAt((p.converted_at as string) || null)
+      setConvertedInvoiceId((p.converted_invoice_id as string) || null)
+      setConvertedInvoiceAt((p.converted_invoice_at as string) || null)
       const pr = pricingPayloadForRender(String(p.pricing_mode), p.pricing_payload)
       if (pr.mode === "fixed") {
         setFixedAmount(String(pr.amount))
@@ -433,6 +546,76 @@ export function ProposalEditorForm({
   const imageAssets = assets.filter((a) => a.kind === "image")
 
   const contentSegments = useMemo(() => segmentsFromSections(sections), [sections])
+  const contentChapters = useMemo(() => chapterRangesFromSections(sections), [sections])
+  const draftGuidanceCount = useMemo(
+    () =>
+      sections.filter((section) => {
+        if (section.type === "heading") return false
+        if (section.hidden) return false
+        if (section.guidance === true) return true
+        if (section.type === "paragraph") return isGuidanceText(section.text)
+        if (section.type === "bullet_list") return section.items.some((item) => isGuidanceText(item))
+        return false
+      }).length,
+    [sections]
+  )
+  const aiChapterTitles = useMemo(
+    () => contentChapters.map((chapter) => chapter.title),
+    [contentChapters]
+  )
+  const aiSnapshot = useMemo<ProposalAiSnapshot>(() => {
+    let pricing_payload: unknown = {}
+    try {
+      pricing_payload = buildPricingPayload()
+    } catch {
+      pricing_payload = {}
+    }
+    return {
+      title,
+      customer_id: customerId || null,
+      template_id: templateId,
+      currency_code: displayCurrency,
+      sections,
+      pricing_mode: pricingMode,
+      pricing_payload,
+    }
+  }, [
+    title,
+    customerId,
+    templateId,
+    displayCurrency,
+    sections,
+    pricingMode,
+    fixedAmount,
+    fixedLabel,
+    lineRows,
+    customNotes,
+  ])
+
+  function applyAiPreview(preview: ProposalAiPreview) {
+    setTitle(preview.title)
+    setSections(preview.sections)
+    if (preview.customer_id) setCustomerId(preview.customer_id)
+    setPricingMode(preview.pricing_mode)
+    const parsedPricing = pricingPayloadForRender(preview.pricing_mode, preview.pricing_payload)
+    if (parsedPricing.mode === "fixed") {
+      setFixedAmount(String(parsedPricing.amount))
+      setFixedLabel(parsedPricing.label || "")
+      setLineRows([{ description: "", quantity: "1", unitPrice: "0", discount: "0" }])
+    } else if (parsedPricing.mode === "line_items") {
+      setLineRows(parseLineRowsFromPayload("line_items", preview.pricing_payload))
+    } else {
+      setLineRows([{ description: "", quantity: "1", unitPrice: "0", discount: "0" }])
+      if (parsedPricing.mode === "custom") setCustomNotes(parsedPricing.notes || "")
+    }
+    setError("")
+    setAiNotice(
+      preview.customer_hint?.customer_name && !preview.customer_id
+        ? `AI changes applied to the editor. Suggested customer "${preview.customer_hint.customer_name}" was not applied automatically — confirm it in Basics. Review and save when ready.`
+        : "AI changes applied to the editor. Review the affected chapters and pricing, then click Save."
+    )
+    setAiOpen(false)
+  }
 
   const catalogFiltered = useMemo(() => {
     const q = catalogSearch.trim().toLowerCase()
@@ -457,11 +640,75 @@ export function ProposalEditorForm({
     })
   }
 
+  function segmentRange(segment: ReturnType<typeof segmentsFromSections>[number]): { start: number; length: number } {
+    if (segment.kind === "pair") {
+      return { start: Math.min(segment.headIdx, segment.paraIdx), length: 2 }
+    }
+    return { start: segment.idx, length: 1 }
+  }
+
+  function moveSegment(segmentIndex: number, delta: number) {
+    setSections((prev) => {
+      const segments = segmentsFromSections(prev)
+      const targetIndex = segmentIndex + delta
+      if (targetIndex < 0 || targetIndex >= segments.length) return prev
+      const ranges = segments.map(segmentRange)
+      const blocks = ranges.map((range) => prev.slice(range.start, range.start + range.length))
+      const moved = blocks[segmentIndex]
+      blocks[segmentIndex] = blocks[targetIndex]
+      blocks[targetIndex] = moved
+      return blocks.flat()
+    })
+  }
+
+  function setSegmentHidden(segmentIndex: number, hidden: boolean) {
+    setSections((prev) => {
+      const segment = segmentsFromSections(prev)[segmentIndex]
+      if (!segment) return prev
+      const copy = [...prev]
+      if (segment.kind === "pair") {
+        for (const index of [segment.headIdx, segment.paraIdx]) {
+          const block = copy[index]
+          if (block) copy[index] = { ...block, hidden }
+        }
+      } else {
+        const block = copy[segment.idx]
+        if (block) copy[segment.idx] = { ...block, hidden }
+      }
+      return copy
+    })
+  }
+
+  function moveChapter(chapterIndex: number, delta: number) {
+    setSections((prev) => {
+      const ranges = chapterRangesFromSections(prev)
+      const targetIndex = chapterIndex + delta
+      if (targetIndex < 0 || targetIndex >= ranges.length) return prev
+      const prefix = prev.slice(0, ranges[0].start)
+      const chunks = ranges.map((range) => prev.slice(range.start, range.end))
+      const moved = chunks[chapterIndex]
+      chunks[chapterIndex] = chunks[targetIndex]
+      chunks[targetIndex] = moved
+      return [...prefix, ...chunks.flat()]
+    })
+  }
+
+  function setChapterHidden(chapterIndex: number, hidden: boolean) {
+    setSections((prev) => {
+      const range = chapterRangesFromSections(prev)[chapterIndex]
+      if (!range) return prev
+      const copy = [...prev]
+      const heading = copy[range.start]
+      if (heading?.type === "heading") copy[range.start] = { ...heading, hidden }
+      return copy
+    })
+  }
+
   function updatePairHeading(headIdx: number, text: string) {
     setSections((prev) => {
       const copy = [...prev]
       const h = copy[headIdx]
-      if (h?.type === "heading") copy[headIdx] = { ...h, level: 2, text }
+      if (h?.type === "heading") copy[headIdx] = { ...h, level: 2, text, guidance: undefined }
       return copy
     })
   }
@@ -470,7 +717,7 @@ export function ProposalEditorForm({
     setSections((prev) => {
       const copy = [...prev]
       const p = copy[paraIdx]
-      if (p?.type === "paragraph") copy[paraIdx] = { ...p, text }
+      if (p?.type === "paragraph") copy[paraIdx] = { ...p, text, guidance: undefined }
       return copy
     })
   }
@@ -478,7 +725,7 @@ export function ProposalEditorForm({
   function updateBlock(index: number, next: ProposalSectionBlock) {
     setSections((prev) => {
       const copy = [...prev]
-      copy[index] = next
+      copy[index] = { ...next, guidance: undefined }
       return copy
     })
   }
@@ -557,6 +804,10 @@ export function ProposalEditorForm({
           business_id: businessId,
           title,
           customer_id: customerId || null,
+          template_id: templateId,
+          brand_accent_color: accentColor.trim() || null,
+          typography,
+          cover_asset_id: coverAssetId || null,
           sections: cleanedSections,
           pricing_mode: pricingMode,
           pricing_payload: pricingPayload,
@@ -708,6 +959,76 @@ export function ProposalEditorForm({
     [normalizedStatus, convertedEstimateId, pricingMode]
   )
   const canConvertToEstimate = convertBlockReason === null && normalizedStatus === "accepted"
+  const invoiceConvertBlockReason = proposalInvoiceConversionBlockReason({
+    status: normalizedStatus,
+    converted_estimate_id: convertedEstimateId,
+    converted_invoice_id: convertedInvoiceId,
+    pricing_mode: pricingMode,
+  })
+  const canConvertToInvoice = invoiceConvertBlockReason === null
+
+  async function convertToInvoice() {
+    if (!canConvertToInvoice) return
+    if (
+      !window.confirm(
+        "Create a draft invoice from this accepted proposal? The invoice opens as a draft for review before issuance."
+      )
+    ) {
+      return
+    }
+
+    let fxRate: number | null = null
+    if (displayCurrency && defaultCurrencyUpper && displayCurrency !== defaultCurrencyUpper) {
+      const entered = window.prompt(
+        `Enter the exchange rate for 1 ${displayCurrency} in ${defaultCurrencyUpper}. This is required by the existing invoice FX rules.`
+      )
+      if (entered == null) return
+      fxRate = Number(entered)
+      if (!Number.isFinite(fxRate) || fxRate <= 0) {
+        setError("Enter a positive exchange rate to create a foreign-currency invoice.")
+        return
+      }
+    }
+
+    try {
+      setInvoiceConvertBusy(true)
+      setError("")
+      setInvoiceConvertSuccess("")
+      const res = await fetch(`/api/proposals/${proposalId}/convert-invoice`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          business_id: businessId,
+          ...(fxRate != null ? { fx_rate: fxRate } : {}),
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.status === 409 && data.converted_invoice_id) {
+        setConvertedInvoiceId(data.converted_invoice_id as string)
+        setError(data.error || "This proposal already has a linked invoice.")
+        return
+      }
+      if (!res.ok) {
+        throw new Error(data.error || data.message || "Invoice conversion failed")
+      }
+      const invoiceId = data.invoice_id as string | undefined
+      if (invoiceId) {
+        setInvoiceConvertSuccess("Draft invoice created. Opening invoice editor…")
+        setConvertedInvoiceId(invoiceId)
+        setWorkflowStatus("converted")
+        window.setTimeout(() => {
+          router.push(`/service/invoices/${invoiceId}/edit`)
+        }, 400)
+      } else {
+        await reloadProposalFull()
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Invoice conversion failed")
+    } finally {
+      setInvoiceConvertBusy(false)
+    }
+  }
 
   async function convertToEstimate() {
     if (!canConvertToEstimate) return
@@ -845,6 +1166,16 @@ export function ProposalEditorForm({
                 </a>
               </p>
             ) : null}
+            {convertedInvoiceId ? (
+              <p className="text-xs text-slate-600">
+                Linked invoice:{" "}
+                <a className="font-medium text-blue-700 hover:underline" href={`/service/invoices/${convertedInvoiceId}/edit`}>
+                  Open draft invoice
+                </a>
+                {convertedInvoiceAt ? <span className="text-slate-500"> · created {formatWhen(convertedInvoiceAt)}</span> : null}
+              </p>
+            ) : null}
+            {aiNotice ? <p className="text-xs font-medium text-indigo-800">{aiNotice}</p> : null}
             {sendFeedback ? <p className="text-xs font-medium text-emerald-800">{sendFeedback}</p> : null}
           </div>
           <div className="flex flex-shrink-0 flex-wrap items-center gap-2">
@@ -868,19 +1199,26 @@ export function ProposalEditorForm({
             ) : null}
             <button
               type="button"
+              onClick={() => setAiOpen(true)}
+              className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-sm font-semibold text-indigo-900 shadow-sm hover:bg-indigo-100"
+            >
+              AI assistant
+            </button>
+            <button
+              type="button"
               onClick={() => router.push(`/service/proposals/${proposalId}/preview`)}
               className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50"
             >
               Preview
             </button>
-            <a
+            <ExportLink
+              variant="pdf"
               href={`/api/proposals/${proposalId}/export-pdf?${qs}`}
               target="_blank"
               rel="noreferrer"
-              className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50"
             >
               Download PDF
-            </a>
+            </ExportLink>
             <div className="relative" ref={sendMenuRef}>
               <button
                 type="button"
@@ -1008,12 +1346,35 @@ export function ProposalEditorForm({
                   >
                     Convert to estimate
                   </button>
+                  <button
+                    type="button"
+                    className="block w-full px-3 py-2 text-left text-sm text-emerald-900 hover:bg-emerald-50 disabled:opacity-40"
+                    disabled={invoiceConvertBusy || !canConvertToInvoice}
+                    onClick={() => {
+                      setMoreMenuOpen(false)
+                      void convertToInvoice()
+                    }}
+                  >
+                    {invoiceConvertBusy ? "Creating draft invoice…" : "Convert to draft invoice"}
+                  </button>
                 </div>
               ) : null}
             </div>
           </div>
         </div>
       </header>
+
+      <ProposalAiAssistant
+        proposalId={proposalId}
+        businessId={businessId}
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        disabled={contentLocked}
+        snapshot={aiSnapshot}
+        chapters={aiChapterTitles}
+        proposalStatus={workflowStatus}
+        onApply={applyAiPreview}
+      />
 
       <div className="w-full space-y-8 pb-10">
           {acceptedAt || rejectedAt || normalizedStatus === "converted" ? (
@@ -1026,11 +1387,15 @@ export function ProposalEditorForm({
                     : "border-slate-200 bg-slate-50 text-slate-800"
               }`}
             >
-              {acceptedAt ? "This proposal was accepted by the client. You can convert it to a quote when ready." : null}
+              {acceptedAt ? "This proposal was accepted by the client. You can convert it to a quote or draft invoice when ready." : null}
               {rejectedAt && !acceptedAt ? "This proposal was rejected by the client." : null}
               {normalizedStatus === "converted" && !acceptedAt && !rejectedAt
-                ? "This proposal has been converted to an estimate."
+                ? convertedInvoiceId
+                  ? "This proposal has been converted to a draft invoice."
+                  : "This proposal has been converted to an estimate."
                 : null}
+              {invoiceConvertSuccess ? <span className="mt-1 block font-medium">{invoiceConvertSuccess}</span> : null}
+              {convertSuccess ? <span className="mt-1 block font-medium">{convertSuccess}</span> : null}
             </div>
           ) : null}
 
@@ -1052,6 +1417,74 @@ export function ProposalEditorForm({
                   ))}
                 </select>
               </label>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">Company details used in this proposal</p>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                      Loaded from Business Profile. The reader and PDF use these saved values; proposal overrides
+                      below do not change the master record.
+                    </p>
+                  </div>
+                  <a
+                    href="/service/settings/business-profile"
+                    className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50"
+                  >
+                    Edit in Settings
+                  </a>
+                </div>
+
+                {companyProfileError ? (
+                  <p className="mt-3 text-xs text-amber-800">{companyProfileError}</p>
+                ) : companyProfile ? (
+                  <div className="mt-3 grid gap-3 text-xs sm:grid-cols-2">
+                    <div className="flex items-start gap-3">
+                      {companyProfile.logo_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={companyProfile.logo_url}
+                          alt={`${companyProfile.trading_name || companyProfile.name} logo`}
+                          className="h-10 max-w-[120px] object-contain"
+                        />
+                      ) : null}
+                      <div>
+                        <p className="font-semibold uppercase tracking-wide text-slate-500">Business</p>
+                        <p className="mt-1 font-medium text-slate-900">
+                          {companyProfile.trading_name || companyProfile.legal_name || companyProfile.name}
+                        </p>
+                        {companyProfile.legal_name && companyProfile.trading_name ? (
+                          <p className="text-slate-500">Legal: {companyProfile.legal_name}</p>
+                        ) : null}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="font-semibold uppercase tracking-wide text-slate-500">Address</p>
+                      <p className="mt-1 text-slate-700">
+                        {[companyProfile.address_street, companyProfile.address_city, companyProfile.address_region, companyProfile.address_country]
+                          .filter(Boolean)
+                          .join(", ") || "Not saved in Settings"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-semibold uppercase tracking-wide text-slate-500">Contact</p>
+                      <p className="mt-1 text-slate-700">
+                        {[companyProfile.phone, companyProfile.email, companyProfile.website].filter(Boolean).join(" · ") ||
+                          "Not saved in Settings"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-semibold uppercase tracking-wide text-slate-500">Tax / registration</p>
+                      <p className="mt-1 text-slate-700">
+                        {companyProfile.tin ? `TIN: ${companyProfile.tin}` : "TIN not saved in Settings"}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-3 text-xs text-slate-500">Loading company details…</p>
+                )}
+              </div>
+
               <div className="rounded-xl border border-slate-100 bg-slate-50/90 p-4">
                 {!currencyOverride ? (
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1100,10 +1533,173 @@ export function ProposalEditorForm({
           </SectionCard>
 
           <SectionCard
-            title="Content"
-            subtitle="Executive summary, scope, timeline, terms, and other narrative blocks — each section is a heading plus body copy."
+            title="Design"
+            subtitle="Choose the document system, accent colour, typography and optional cover image. The reader and PDF use the same settings."
           >
             <div className={`space-y-6 ${contentLocked ? "pointer-events-none opacity-60" : ""}`}>
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Template</p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  {PROPOSAL_TEMPLATE_META.map((template) => {
+                    const active = templateId === template.id
+                    return (
+                      <button
+                        key={template.id}
+                        type="button"
+                        onClick={() => setTemplateId(template.id)}
+                        className={`rounded-2xl border p-4 text-left transition ${
+                          active
+                            ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                            : "border-slate-200 bg-white text-slate-800 shadow-sm hover:border-slate-300"
+                        }`}
+                        aria-pressed={active}
+                      >
+                        <span
+                          className="mb-3 block h-2 w-12 rounded-full"
+                          style={{ backgroundColor: accentColor || template.accent }}
+                        />
+                        <span className="block text-sm font-semibold">{template.label}</span>
+                        <span className={`mt-1 block text-xs leading-relaxed ${active ? "text-slate-300" : "text-slate-500"}`}>
+                          {template.description}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="grid gap-5 sm:grid-cols-2">
+                <label className="block text-sm">
+                  <span className="font-medium text-slate-700">Accent colour</span>
+                  <div className="mt-2 flex items-center gap-3">
+                    <input
+                      type="color"
+                      value={accentColor || "#0f766e"}
+                      onChange={(event) => setAccentColor(event.target.value)}
+                      className="h-10 w-14 cursor-pointer rounded-lg border border-slate-300 bg-white p-1"
+                      aria-label="Proposal accent colour"
+                    />
+                    <input
+                      className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase shadow-sm"
+                      value={accentColor}
+                      onChange={(event) => setAccentColor(event.target.value)}
+                      placeholder="Template default"
+                      maxLength={7}
+                    />
+                    <button
+                      type="button"
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900"
+                      onClick={() => setAccentColor("")}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </label>
+
+                <label className="block text-sm">
+                  <span className="font-medium text-slate-700">Typography</span>
+                  <select
+                    className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm shadow-sm"
+                    value={typography}
+                    onChange={(event) => setTypography(event.target.value as ProposalTypography)}
+                  >
+                    {PROPOSAL_TYPOGRAPHY_OPTIONS.map((option) => (
+                      <option key={option} value={option}>
+                        {option === "sans" ? "Sans-serif · contemporary" : option === "serif" ? "Serif headings · editorial" : "Editorial serif · book"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="block text-sm">
+                <span className="font-medium text-slate-700">Cover image</span>
+                <select
+                  className="mt-2 w-full max-w-xl rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm shadow-sm"
+                  value={coverAssetId}
+                  onChange={(event) => setCoverAssetId(event.target.value)}
+                >
+                  <option value="">Use the template cover</option>
+                  {imageAssets.map((asset) => (
+                    <option key={asset.id} value={asset.id}>
+                      {asset.file_name}
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs text-slate-500">
+                  Upload images in Media first. The cover image is only shown when it is client-visible.
+                </span>
+              </label>
+
+              <div className="rounded-xl border border-slate-100 bg-slate-50/80 px-4 py-3 text-xs leading-relaxed text-slate-600">
+                <span className="font-semibold text-slate-800">Live document:</span> use Preview to open the digital book.
+                Existing proposals remain on Classic (legacy) unless you choose a new template.
+              </div>
+            </div>
+          </SectionCard>
+
+          <SectionCard
+            title="Content"
+            subtitle="Executive summary, scope, timeline, terms, and other narrative blocks - each section is a heading plus body copy."
+          >
+            <div className={`space-y-6 ${contentLocked ? "pointer-events-none opacity-60" : ""}`}>
+              {draftGuidanceCount > 0 ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+                  <span className="font-semibold">Draft guidance is still present in {draftGuidanceCount} block{draftGuidanceCount === 1 ? "" : "s"}.</span>{" "}
+                  Guidance is hidden from client-facing documents and must be replaced before the proposal can be sent.
+                </div>
+              ) : null}
+              {contentChapters.length > 0 ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Chapter order</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Move whole chapters or hide them from the reader and PDF. The acceptance chapter is always placed last.
+                  </p>
+                  <ol className="mt-3 space-y-2">
+                    {contentChapters.map((chapter, chapterIndex) => {
+                      const required = /^(acceptance|sign[ -]?off|approval|client acceptance)$/i.test(chapter.title)
+                      return (
+                        <li
+                          key={`chapter-${chapter.start}-${chapterIndex}`}
+                          className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                        >
+                          <span className="min-w-0 flex-1 truncate font-medium text-slate-800">
+                            {chapterIndex + 1}. {chapter.title}
+                          </span>
+                          <button
+                            type="button"
+                            className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                            onClick={() => moveChapter(chapterIndex, -1)}
+                            disabled={chapterIndex === 0 || required}
+                            aria-label={`Move ${chapter.title} chapter up`}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                            onClick={() => moveChapter(chapterIndex, 1)}
+                            disabled={chapterIndex === contentChapters.length - 1 || required}
+                            aria-label={`Move ${chapter.title} chapter down`}
+                          >
+                            ↓
+                          </button>
+                          <label className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-slate-500">
+                            <input
+                              type="checkbox"
+                              checked={chapter.hidden}
+                              onChange={(event) => setChapterHidden(chapterIndex, event.target.checked)}
+                              disabled={required}
+                            />
+                            {required ? "Final chapter" : "Hidden"}
+                          </label>
+                        </li>
+                      )
+                    })}
+                  </ol>
+                </div>
+              ) : null}
+
               <div className="space-y-4">
                 {contentSegments.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/80 px-5 py-8 text-center text-sm text-slate-600">
@@ -1129,14 +1725,47 @@ export function ProposalEditorForm({
                               onChange={(e) => updatePairHeading(seg.headIdx, e.target.value)}
                             />
                           </label>
-                          <button
-                            type="button"
-                            className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-red-50 hover:text-red-700 sm:mt-7"
-                            onClick={() => removePair(seg.headIdx, seg.paraIdx)}
-                          >
-                            Remove
-                          </button>
+                          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:mt-7">
+                            <button
+                              type="button"
+                              className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                              onClick={() => moveSegment(si, -1)}
+                              disabled={si === 0}
+                              aria-label="Move section up"
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                              onClick={() => moveSegment(si, 1)}
+                              disabled={si === contentSegments.length - 1}
+                              aria-label="Move section down"
+                            >
+                              ↓
+                            </button>
+                            <label className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-slate-500">
+                              <input
+                                type="checkbox"
+                                checked={head.hidden === true}
+                                onChange={(event) => setSegmentHidden(si, event.target.checked)}
+                              />
+                              Hidden
+                            </label>
+                            <button
+                              type="button"
+                              className="rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-red-50 hover:text-red-700"
+                              onClick={() => removePair(seg.headIdx, seg.paraIdx)}
+                            >
+                              Remove
+                            </button>
+                          </div>
                         </div>
+                        {head.guidance === true || para.guidance === true || isGuidanceText(head.text) || isGuidanceText(para.text) ? (
+                          <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                            Draft guidance — hidden from client documents until replaced.
+                          </p>
+                        ) : null}
                         <label className="block text-sm">
                           <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Content</span>
                           <textarea
@@ -1157,16 +1786,51 @@ export function ProposalEditorForm({
                       key={`aux-${idx}-${block.type}-${si}`}
                       className="rounded-xl border border-slate-200/90 bg-slate-50/40 p-5"
                     >
-                      <div className="mb-4 flex items-center justify-between gap-2">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                         <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{BLOCK_LABEL[block.type]}</p>
-                        <button
-                          type="button"
-                          className="rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-red-50 hover:text-red-700"
-                          onClick={() => removeBlock(idx)}
-                        >
-                          Remove
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                            onClick={() => moveSegment(si, -1)}
+                            disabled={si === 0}
+                            aria-label="Move block up"
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-30"
+                            onClick={() => moveSegment(si, 1)}
+                            disabled={si === contentSegments.length - 1}
+                            aria-label="Move block down"
+                          >
+                            ↓
+                          </button>
+                          <label className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-slate-500">
+                            <input
+                              type="checkbox"
+                              checked={block.hidden === true}
+                              onChange={(event) => setSegmentHidden(si, event.target.checked)}
+                            />
+                            Hidden
+                          </label>
+                          <button
+                            type="button"
+                            className="rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-red-50 hover:text-red-700"
+                            onClick={() => removeBlock(idx)}
+                          >
+                            Remove
+                          </button>
+                        </div>
                       </div>
+                      {block.guidance === true ||
+                      (block.type === "paragraph" && isGuidanceText(block.text)) ||
+                      (block.type === "bullet_list" && block.items.some((item) => isGuidanceText(item))) ? (
+                        <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                          Draft guidance — hidden from client documents until replaced.
+                        </p>
+                      ) : null}
                       <div className="space-y-3">
                         {block.type === "heading" ? (
                           <div className="grid gap-3 sm:grid-cols-4">

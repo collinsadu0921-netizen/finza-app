@@ -12,11 +12,19 @@ export type ProposalRow = {
   proposal_number: string | null
   status: string
   template_id: string
+  brand_accent_color?: string | null
+  cover_asset_id?: string | null
+  typography?: string | null
   sections: unknown
   pricing_mode: string
   pricing_payload: unknown
   currency_code: string | null
   public_token: string | null
+  created_at?: string | null
+  expires_at?: string | null
+  accepted_at?: string | null
+  rejected_at?: string | null
+  rejected_reason?: string | null
 }
 
 export type ProposalAssetRow = {
@@ -29,6 +37,7 @@ export type ProposalAssetRow = {
   internal_only: boolean
   sort_order: number
   storage_path: string
+  metadata?: { width?: number; height?: number } | null
 }
 
 export async function assembleProposalRenderModel(
@@ -68,11 +77,19 @@ export async function assembleProposalRenderModel(
     proposal_number: input.proposal.proposal_number,
     status: input.proposal.status,
     template_id: input.proposal.template_id,
+    brand_accent_color: input.proposal.brand_accent_color ?? null,
+    cover_asset_id: input.proposal.cover_asset_id ?? null,
+    typography: input.proposal.typography ?? null,
     currency_code: input.proposal.currency_code,
     business: input.business,
     customer: input.customer,
     sections,
     pricing,
+    created_at: input.proposal.created_at ?? null,
+    expires_at: input.proposal.expires_at ?? null,
+    accepted_at: input.proposal.accepted_at ?? null,
+    rejected_at: input.proposal.rejected_at ?? null,
+    rejected_reason: input.proposal.rejected_reason ?? null,
     assets: input.assets.map((a) => ({
       id: a.id,
       kind: a.kind,
@@ -82,6 +99,7 @@ export async function assembleProposalRenderModel(
       visible_on_public: a.visible_on_public,
       internal_only: a.internal_only,
       sort_order: a.sort_order,
+      metadata: a.metadata ?? null,
     })),
     assetUrlById,
     publicView: input.publicView,

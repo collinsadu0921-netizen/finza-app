@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { getSupabaseServiceRoleClient } from "@/lib/supabaseServiceRole"
 import { assembleProposalRenderModel, type ProposalAssetRow, type ProposalRow } from "@/lib/proposals/assembleRenderModel"
 import type { ProposalRenderBusiness, ProposalRenderCustomer } from "@/lib/proposals/renderModel"
-import { buildProposalHtmlForPdf } from "@/lib/proposals/buildProposalHtmlForPdf"
+import { buildProposalHtmlForPdf, proposalPdfFooterTemplate } from "@/lib/proposals/buildProposalHtmlForPdf"
+import { fetchCoverImageDataUri } from "@/lib/proposals/coverImageData"
 import { renderHtmlToPdfBuffer } from "@/lib/pdf/renderHtmlToPdf"
 import { buildFinancialDocumentPdfDisposition } from "@/lib/documents/financialDocumentPdfDisposition"
 import { normalizeProposalStatus } from "@/lib/proposals/proposalState"
@@ -23,8 +24,8 @@ type ProposalDbRow = ProposalRow & {
 const PUBLIC_PROPOSAL_PDF_STATUSES = new Set(["sent", "viewed", "accepted", "rejected", "converted"])
 
 export async function GET(
-  _request: NextRequest,
-  { params }: { params: Promise<{ token: string }> | { token: string } }
+  request: NextRequest,
+  { params }: { params: Promise<{ token: string }> }
 ) {
   try {
     const { token: raw } = await Promise.resolve(params)
@@ -41,7 +42,7 @@ export async function GET(
     const { data: proposal, error: pErr } = await admin
       .from("proposals")
       .select(
-        "id, business_id, customer_id, title, proposal_number, status, template_id, sections, pricing_mode, pricing_payload, currency_code, public_token, expires_at"
+        "id, business_id, customer_id, title, proposal_number, status, template_id, brand_accent_color, cover_asset_id, typography, sections, pricing_mode, pricing_payload, currency_code, public_token, expires_at, created_at, accepted_at, rejected_at, rejected_reason"
       )
       .eq("public_token", token)
       .is("deleted_at", null)
@@ -93,12 +94,11 @@ export async function GET(
 
     const { data: assetsRaw } = await admin
       .from("proposal_assets")
-      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path")
+      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path, metadata")
       .eq("proposal_id", p.id)
       .order("sort_order", { ascending: true })
 
     const assets = (assetsRaw || []) as ProposalAssetRow[]
-    const tokenSeg = encodeURIComponent(token)
     const { model } = await assembleProposalRenderModel(admin, {
       proposal: p as ProposalRow,
       business: b,
@@ -107,12 +107,15 @@ export async function GET(
       publicView: true,
       signTtlSec: 7200,
       includePublicToken: false,
-      publicAssetUrlForId: (assetId) =>
-        `/api/proposals/public/${tokenSeg}/assets/${encodeURIComponent(assetId)}`,
     })
 
-    const html = buildProposalHtmlForPdf(model)
-    const pdfBuffer = await renderHtmlToPdfBuffer(html)
+    const coverImageDataUri = await fetchCoverImageDataUri(model.presentation.coverImageUrl)
+    const html = buildProposalHtmlForPdf(model, { coverImageDataUri })
+    const pdfBuffer = await renderHtmlToPdfBuffer(html, {
+      mediaType: "print",
+      footerTemplate: proposalPdfFooterTemplate(model),
+      margin: { top: "8mm", right: "8mm", bottom: "15mm", left: "8mm" },
+    })
     const { contentDisposition } = buildFinancialDocumentPdfDisposition({
       label: "Proposal",
       documentNumber: p.proposal_number || p.title || null,

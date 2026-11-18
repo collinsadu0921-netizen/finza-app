@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
-import { logAudit } from "@/lib/auditLog"
+import { createSupabaseAdminClient } from "@/lib/supabaseAdmin"
+import { getTrustedRequestMetadata } from "@/lib/audit/requestMetadata"
 import { enforceServiceIndustryBusinessTierForAccountingApi } from "@/lib/serviceWorkspace/enforceServiceIndustryBusinessTierForAccountingApi"
 import { inventoryLinkedJournalReversalBlock } from "@/lib/accounting/inventoryLinkedJournalReversal"
 import {
@@ -15,6 +16,42 @@ import {
 } from "@/lib/server/routeDiagnostics"
 
 const MIN_REASON_LENGTH = 10
+
+type ReversalOriginal = {
+  id: string
+  business_id: string
+  source_type: string | null
+}
+
+/**
+ * Keep the Service manual-journal draft in sync with generic GL reversals.
+ * The ledger reversal is already authoritative; this is display/link state only.
+ */
+async function linkServiceManualDraftToReversal(
+  original: ReversalOriginal,
+  reversalJournalEntryId: string
+): Promise<void> {
+  if (original.source_type !== "service_manual") return
+
+  try {
+    const admin = createSupabaseAdminClient()
+    const { error } = await admin
+      .from("service_manual_journal_drafts")
+      .update({
+        status: "reversed",
+        reversal_journal_entry_id: reversalJournalEntryId,
+      })
+      .eq("journal_entry_id", original.id)
+      .eq("business_id", original.business_id)
+      .neq("status", "reversed")
+
+    if (error) {
+      console.error("Reversal: failed to link Service manual draft:", error)
+    }
+  } catch (error) {
+    console.error("Reversal: failed to link Service manual draft:", error)
+  }
+}
 
 /**
  * POST /api/accounting/reversal
@@ -114,7 +151,7 @@ export async function POST(request: NextRequest) {
     const tLookup = performance.now()
     const { data: originalJe, error: fetchError } = await dataClient
       .from("journal_entries")
-      .select("id, business_id, date, description, period_id, reference_type, reference_id")
+      .select("id, business_id, date, description, period_id, source_type, reference_type, reference_id")
       .eq("id", original_je_id)
       .eq("business_id", resolvedBusinessId)
       .maybeSingle()
@@ -180,6 +217,10 @@ export async function POST(request: NextRequest) {
 
     const existingReversal = existingRes.data
     if (existingReversal) {
+      await linkServiceManualDraftToReversal(
+        originalJe as ReversalOriginal,
+        existingReversal.id
+      )
       return NextResponse.json({
         reversal_journal_entry_id: existingReversal.id,
         original_journal_entry_id: original_je_id,
@@ -225,12 +266,15 @@ export async function POST(request: NextRequest) {
     }))
 
     const tRpc = performance.now()
-    const { data: journalEntryId, error: postError } = await dataClient.rpc("post_journal_entry", {
+    const requestMeta = getTrustedRequestMetadata(request)
+    const admin = createSupabaseAdminClient()
+    const { data: journalEntryId, error: postError } = await admin.rpc("post_journal_entry_with_request_metadata", {
       p_business_id: resolvedBusinessId,
       p_date: reversal_date,
       p_description: description,
       p_reference_type: "reversal",
       p_reference_id: original_je_id,
+      p_reverses_entry_id: original_je_id,
       p_lines,
       p_is_adjustment: true,
       p_adjustment_reason: reason,
@@ -242,15 +286,47 @@ export async function POST(request: NextRequest) {
       p_posted_by_accountant_id: user.id,
       p_posting_source: "accountant",
       p_is_revenue_correction: false,
+      p_request_ip: requestMeta.ipAddress,
+      p_request_user_agent: requestMeta.userAgent,
     })
 
     diag.recordTiming("rpc", timedStepMs(tRpc), "post_journal_entry")
     if (postError) {
+      const message = postError.message || "Failed to post reversal journal entry"
+
+      // A concurrent/retried reversal can lose the race after the pre-check.
+      // Reconcile to the existing reversal instead of returning an opaque 500.
+      if (
+        message.includes("SERVICE_MANUAL_ALREADY_REVERSED") ||
+        message.toLowerCase().includes("duplicate key")
+      ) {
+        const { data: racedReversal } = await dataClient
+          .from("journal_entries")
+          .select("id")
+          .eq("business_id", resolvedBusinessId)
+          .eq("reference_type", "reversal")
+          .eq("reference_id", original_je_id)
+          .limit(1)
+          .maybeSingle()
+
+        if (racedReversal) {
+          await linkServiceManualDraftToReversal(
+            originalJe as ReversalOriginal,
+            racedReversal.id
+          )
+          return respond(
+            {
+              reversal_journal_entry_id: racedReversal.id,
+              original_journal_entry_id: original_je_id,
+              already_reversed: true,
+            },
+            200
+          )
+        }
+      }
+
       console.error("Reversal: post_journal_entry error", postError)
-      return respond(
-        { error: postError.message || "Failed to post reversal journal entry" },
-        500
-      )
+      return respond({ error: message }, 500)
     }
 
     if (!journalEntryId) {
@@ -260,21 +336,13 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const tAudit = performance.now()
-    await logAudit({
-      businessId: resolvedBusinessId,
-      userId: user.id,
-      actionType: "reversal",
-      entityType: "journal_entry",
-      entityId: original_je_id,
-      description: reason,
-      newValues: {
-        reversal_je_id: journalEntryId,
-        business_id: resolvedBusinessId,
-        period_id: period.id,
-      },
-      request,
-    })
+    await linkServiceManualDraftToReversal(
+      originalJe as ReversalOriginal,
+      journalEntryId
+    )
+
+    // The reversal audit row is written atomically by the journal_entries
+    // reversal trigger in migration 591. Do not write a second audit row here.
 
     const refType = originalJe.reference_type as string | null
     const refId = originalJe.reference_id as string | null
@@ -303,7 +371,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    diag.recordTiming("audit", timedStepMs(tAudit))
     return respond({
       reversal_journal_entry_id: journalEntryId,
       original_journal_entry_id: original_je_id,

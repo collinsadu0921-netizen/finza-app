@@ -9,12 +9,14 @@ import PageHeader from "@/components/ui/PageHeader"
 import EmptyState from "@/components/ui/EmptyState"
 import { StatusBadge } from "@/components/ui/StatusBadge"
 import type { LedgerLine, MonthlyVatReturn } from "@/app/api/vat-returns/monthly/route"
+import { vatCreateHref, vatFilingHref } from "@/lib/vat/vatRoutes"
 
 type FiledReturn = {
   id: string
   period_start_date: string
   period_end_date: string
   status: string
+  payment_state?: "unpaid" | "paid_recorded" | "paid_without_payment"
 }
 
 export default function VatReturnsPage() {
@@ -107,7 +109,7 @@ export default function VatReturnsPage() {
               subtitle="Monthly VAT from the immutable ledger (accounts 2100–2130)"
             />
             <button
-              onClick={() => router.push("/vat-returns/create")}
+              onClick={() => router.push(vatCreateHref({ businessId }))}
               className="flex items-center gap-2 px-4 py-2 bg-slate-900 text-white text-sm font-medium rounded-lg hover:bg-black transition-colors shadow-sm shrink-0"
             >
               <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -166,7 +168,25 @@ export default function VatReturnsPage() {
                             </td>
                             <td className="px-6 py-4 whitespace-nowrap text-center">
                               {filed ? (
-                                <StatusBadge status={filed.status} />
+                                <div className="flex flex-col items-center gap-1">
+                                  <StatusBadge status={filed.status} />
+                                  {filed.payment_state === "paid_without_payment" && (
+                                    <span
+                                      className="inline-flex items-center rounded bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+                                      title="Paid status was recorded without a linked payment journal. The tax liabilities remain in the ledger."
+                                    >
+                                      Paid · no journal
+                                    </span>
+                                  )}
+                                  {filed.payment_state === "paid_recorded" && (
+                                    <span
+                                      className="inline-flex items-center rounded bg-green-100 px-2 py-0.5 text-[11px] font-semibold text-green-800 dark:bg-green-900/40 dark:text-green-200"
+                                      title="Payment journal posted and linked."
+                                    >
+                                      Payment recorded
+                                    </span>
+                                  )}
+                                </div>
                               ) : (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-500">
                                   Not filed
@@ -183,14 +203,22 @@ export default function VatReturnsPage() {
                                 </button>
                                 {filed ? (
                                   <button
-                                    onClick={() => router.push(`/vat-returns/${filed.id}`)}
+                                    onClick={() => router.push(vatFilingHref(filed.id, businessId))}
                                     className="text-slate-600 hover:text-slate-900 font-medium transition-colors"
                                   >
                                     View filing
                                   </button>
                                 ) : (
                                   <button
-                                    onClick={() => router.push(`/vat-returns/create?start=${monthReturn.month}-01&end=${monthReturn.month}-${new Date(parseInt(monthReturn.month.split("-")[0]), parseInt(monthReturn.month.split("-")[1]), 0).getDate()}`)}
+                                    onClick={() =>
+                                      router.push(
+                                        vatCreateHref({
+                                          start: `${monthReturn.month}-01`,
+                                          end: `${monthReturn.month}-${new Date(parseInt(monthReturn.month.split("-")[0]), parseInt(monthReturn.month.split("-")[1]), 0).getDate()}`,
+                                          businessId,
+                                        })
+                                      )
+                                    }
                                     className="text-green-600 hover:text-green-800 font-medium transition-colors"
                                   >
                                     Start filing
@@ -242,7 +270,13 @@ export default function VatReturnsPage() {
                       onClick={() => {
                         const [year, month] = selectedMonth.month.split("-")
                         const lastDay = new Date(parseInt(year), parseInt(month), 0).getDate()
-                        router.push(`/vat-returns/create?start=${selectedMonth.month}-01&end=${selectedMonth.month}-${lastDay}`)
+                        router.push(
+                          vatCreateHref({
+                            start: `${selectedMonth.month}-01`,
+                            end: `${selectedMonth.month}-${lastDay}`,
+                            businessId,
+                          })
+                        )
                         setShowDetailsModal(false)
                       }}
                       className="px-3 py-1.5 bg-slate-900 text-white text-xs font-medium rounded-lg hover:bg-black transition-colors"

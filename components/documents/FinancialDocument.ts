@@ -13,9 +13,11 @@
  */
 
 import { calculateTaxesFromAmount } from "@/lib/taxEngine"
+import { formatWHTRate } from "@/lib/wht"
 import type { TaxLine } from "@/lib/taxEngine/types"
 import { resolveDocumentCurrencySymbol } from "@/lib/currency/resolveCurrencyDisplay"
 import { formatMoneyWithSymbol } from "@/lib/money"
+import { DOCUMENT_FONT_FACE_CSS, DOCUMENT_FONT_FAMILY } from "@/lib/pdf/documentFontCss"
 import {
   showTenantBankPaymentCard,
   showTenantMomoPaymentCard,
@@ -493,8 +495,9 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>${escapeHtml(labels.title)} - ${escapeHtml(String(meta.document_number))}</title>
     <style>
+      ${DOCUMENT_FONT_FACE_CSS}
       body {
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+        font-family: '${DOCUMENT_FONT_FAMILY}', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
         margin: 0;
         padding: 24px;
         background: #f8fafc;
@@ -1127,7 +1130,7 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
         </div>
         ${totals.wht_applicable && totals.wht_amount ? `
         <div class="total-row" style="color:#92400e;margin-top:4px">
-          <span>Less WHT (${((totals.wht_rate ?? 0) * 100).toFixed(0)}% withheld by customer)</span>
+          <span>Less WHT (${formatWHTRate(totals.wht_rate ?? 0)} withheld by customer)</span>
           <span>(${fmtMoney(totals.wht_amount)})</span>
         </div>
         <div class="total-row final" style="border-top:2px solid #1e40af;margin-top:4px;color:#1e40af">

@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic"
 
 export async function GET(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> | { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id: proposalId } = await Promise.resolve(params)
@@ -45,7 +45,7 @@ export async function GET(
 
     const { data: assetsRaw } = await supabase
       .from("proposal_assets")
-      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path")
+      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path, metadata")
       .eq("proposal_id", proposalId)
       .order("sort_order", { ascending: true })
 

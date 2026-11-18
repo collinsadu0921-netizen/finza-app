@@ -4,7 +4,8 @@ import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { resolveBusinessScopeForUser } from "@/lib/business"
 import { buildFinancialDocumentPdfDisposition } from "@/lib/documents/financialDocumentPdfDisposition"
 import { renderHtmlToPdfBuffer } from "@/lib/pdf/renderHtmlToPdf"
-import { buildProposalHtmlForPdf } from "@/lib/proposals/buildProposalHtmlForPdf"
+import { buildProposalHtmlForPdf, proposalPdfFooterTemplate } from "@/lib/proposals/buildProposalHtmlForPdf"
+import { fetchCoverImageDataUri } from "@/lib/proposals/coverImageData"
 import { assembleProposalRenderModel, type ProposalAssetRow, type ProposalRow } from "@/lib/proposals/assembleRenderModel"
 import type { ProposalRenderBusiness, ProposalRenderCustomer } from "@/lib/proposals/renderModel"
 
@@ -54,7 +55,7 @@ async function loadBusinessCustomer(
  */
 export async function GET(
   request: NextRequest,
-  { params }: { params: Promise<{ id: string }> | { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id: proposalId } = await Promise.resolve(params)
@@ -80,7 +81,7 @@ export async function GET(
     const { data: proposal, error: pErr } = await supabase
       .from("proposals")
       .select(
-        "id, business_id, customer_id, title, proposal_number, status, template_id, sections, pricing_mode, pricing_payload, currency_code, public_token"
+        "id, business_id, customer_id, title, proposal_number, status, template_id, brand_accent_color, cover_asset_id, typography, sections, pricing_mode, pricing_payload, currency_code, public_token, created_at, expires_at, accepted_at, rejected_at, rejected_reason"
       )
       .eq("id", proposalId)
       .eq("business_id", businessId)
@@ -93,7 +94,7 @@ export async function GET(
 
     const { data: assetsRaw } = await supabase
       .from("proposal_assets")
-      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path")
+      .select("id, kind, mime_type, file_name, role, visible_on_public, internal_only, sort_order, storage_path, metadata")
       .eq("proposal_id", proposalId)
       .order("sort_order", { ascending: true })
 
@@ -117,7 +118,8 @@ export async function GET(
 
     let html: string
     try {
-      html = buildProposalHtmlForPdf(model)
+      const coverImageDataUri = await fetchCoverImageDataUri(model.presentation.coverImageUrl)
+      html = buildProposalHtmlForPdf(model, { coverImageDataUri })
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : "Failed to build document"
       return NextResponse.json({ error: message }, { status: 400 })
@@ -125,7 +127,11 @@ export async function GET(
 
     let pdfBuffer: Buffer
     try {
-      pdfBuffer = await renderHtmlToPdfBuffer(html)
+      pdfBuffer = await renderHtmlToPdfBuffer(html, {
+        mediaType: "print",
+        footerTemplate: proposalPdfFooterTemplate(model),
+        margin: { top: "8mm", right: "8mm", bottom: "15mm", left: "8mm" },
+      })
     } catch (err: unknown) {
       console.error("proposal export-pdf (Chromium) failed:", err)
       const message = err instanceof Error ? err.message : "PDF generation failed"

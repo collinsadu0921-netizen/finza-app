@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server"
 import { waitUntil } from "@vercel/functions"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
-import { getCurrentBusiness } from "@/lib/business"
+import { getUserRole } from "@/lib/userRoles"
 import { fireAfterAccountingPost } from "@/lib/server/fireAfterAccountingPost"
+import {
+  calculateWHTForRate,
+  getWHTRate,
+} from "@/lib/wht"
 import {
   getIncomingDocumentForBusiness,
   linkIncomingDocumentToEntity,
@@ -165,10 +169,28 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       )
     }
+    if (apply_wht && !wht_rate_code) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Select a WHT category before applying withholding tax.",
+          code: "WHT_CATEGORY_REQUIRED",
+        },
+        { status: 400 }
+      )
+    }
 
-    const business = await getCurrentBusiness(supabase, user.id)
-    if (!business || business.id !== business_id) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 403 })
+    // Authorize the submitted business directly. The server cannot read the
+    // client's selected-workspace preference, so getCurrentBusiness() may
+    // resolve a different owned business and must not be used as an equality
+    // gate. Membership/role on the submitted business preserves tenant
+    // isolation; the tier/write guard below remains authoritative.
+    const role = await getUserRole(supabase, user.id, business_id)
+    if (!role) {
+      return NextResponse.json(
+        { error: "Forbidden: no access to this business" },
+        { status: 403 }
+      )
     }
 
     const tierDenied = await enforceServiceIndustryMinTierWrite(
@@ -280,6 +302,31 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Server-authoritative WHT: calculate on the pre-tax contract value, never
+    // on VAT/NHIL/GETFund. The client-supplied amount is not trusted.
+    const whtCode = apply_wht ? wht_rate_code || null : null
+    const knownWhtRate = whtCode ? getWHTRate(whtCode) : undefined
+    const effectiveWhtRate = apply_wht
+      ? knownWhtRate?.rate ?? (Number(wht_rate) || 0)
+      : 0
+    const whtBaseAmount = Number(taxResult.subtotalBeforeTax) || 0
+    const whtBaseGhs =
+      isFxBill && parsedFxRate
+        ? whtBaseAmount * parsedFxRate
+        : whtBaseAmount
+    const whtCalculation =
+      apply_wht && effectiveWhtRate > 0
+        ? calculateWHTForRate({
+            baseAmount: whtBaseAmount,
+            rate: effectiveWhtRate,
+            code: whtCode,
+            baseAmountGhs: whtBaseGhs,
+          })
+        : { whtAmount: 0, thresholdMet: true }
+
+    // The GHS 2,000 resident-contract threshold is informational only. The
+    // tenant may apply WHT to any document, including below the threshold.
+
     // Standard bills: always insert as draft, then insert lines, then open if requested
     // so the post trigger never runs before bill_items exist.
     const wantsOpen = status !== "draft"
@@ -306,9 +353,9 @@ export async function POST(request: NextRequest) {
         total_tax: taxResult.totalTax,
         total: taxResult.grandTotal,
         wht_applicable: apply_wht,
-        wht_rate_code: apply_wht ? wht_rate_code : null,
-        wht_rate: apply_wht ? wht_rate : null,
-        wht_amount: apply_wht ? wht_amount : 0,
+        wht_rate_code: apply_wht ? whtCode : null,
+        wht_rate: apply_wht ? effectiveWhtRate : null,
+        wht_amount: apply_wht ? whtCalculation.whtAmount : 0,
         status: insertStatus,
         attachment_path: attachment_path || null,
         // Import bill fields
