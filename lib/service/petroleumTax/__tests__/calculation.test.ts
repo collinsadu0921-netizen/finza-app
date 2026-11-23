@@ -22,6 +22,7 @@ import type {
   CalculationBatchView,
   CalculationConfiguration,
   ComponentCatalogueView,
+  LevyApplicabilityView,
   LiabilityConfigView,
   PolicyView,
   RuleView,
@@ -119,10 +120,25 @@ function makePolicy(overrides: Partial<PolicyView> = {}): PolicyView {
   }
 }
 
+function makeApplicability(overrides: Partial<LevyApplicabilityView> = {}): LevyApplicabilityView {
+  return {
+    id: "applicability-1",
+    product_id: PRODUCT_PETROL,
+    component_id: COMP_SPT,
+    effective_start_date: "2026-01-01",
+    effective_end_date: "2026-12-31",
+    applicability: "required",
+    legal_position: "confirmed",
+    status: "approved",
+    ...overrides,
+  }
+}
+
 function makeConfig(opts: {
   rules?: RuleView[]
   liabilities?: LiabilityConfigView[]
   policies?: PolicyView[]
+  applicability?: LevyApplicabilityView[]
   windows?: Array<{ id: string; window_code: string; start_date: string; end_date: string; applicability: string; superseded_by_window_id: string | null }>
   components?: ComponentCatalogueView[]
 }): CalculationConfiguration {
@@ -133,9 +149,39 @@ function makeConfig(opts: {
     list.push(rule)
     rulesByProduct.set(rule.product_id, list)
   }
+
+  // Existing tests predate the applicability register. Derive a required
+  // applicability row from any configured rule/liability/policy so those
+  // fixtures keep their original scope. New tests can pass explicit rows.
+  const applicability =
+    opts.applicability ??
+    (() => {
+      const rows: LevyApplicabilityView[] = []
+      const seen = new Set<string>()
+      for (const row of [
+        ...(opts.rules ?? []),
+        ...(opts.liabilities ?? []),
+        ...(opts.policies ?? []),
+      ]) {
+        const key = `${row.product_id}|${row.component_id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        rows.push(makeApplicability({ product_id: row.product_id, component_id: row.component_id }))
+      }
+      return rows
+    })()
+
+  const applicabilityByProduct = new Map<string, LevyApplicabilityView[]>()
+  for (const row of applicability) {
+    const list = applicabilityByProduct.get(row.product_id) ?? []
+    list.push(row)
+    applicabilityByProduct.set(row.product_id, list)
+  }
+
   return {
     components,
     componentsById: new Map(components.map((component) => [component.id, component])),
+    applicabilityByProduct,
     rulesByProduct,
     liabilityConfigs: opts.liabilities ?? [],
     policies: opts.policies ?? [],
@@ -392,7 +438,12 @@ describe("blocked calculations (missing/unapproved/expired/legal)", () => {
       makeBatch(),
       makeConfig({ liabilities: [makeLiability()], policies: [makePolicy()] })
     )
-    expect(result.lines[0].components).toHaveLength(0)
+    expect(result.lines[0].components).toHaveLength(1)
+    expect(result.lines[0].components[0]).toMatchObject({
+      component_code: "SPT",
+      calculated_amount: null,
+      status: "configuration_missing",
+    })
     expect(result.status).toBe("configuration_missing")
   })
 
@@ -860,5 +911,148 @@ describe("journal preview — arrangement-aware accounting", () => {
       ].sort()
     )
     expect(preview.postable).toBe(false)
+  })
+})
+
+describe("Stage 11 Fix 01 - mandatory levy completeness", () => {
+  it("blocks a required levy when no approved rule exists", () => {
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({ applicability: [makeApplicability()] })
+    )
+    const spt = result.lines[0].components.find((component) => component.component_code === "SPT")
+    expect(result.status).toBe("configuration_missing")
+    expect(result.omc_remittable_total).toBeNull()
+    expect(spt).toMatchObject({
+      component_code: "SPT",
+      calculated_amount: null,
+      status: "configuration_missing",
+    })
+    expect(spt?.issues.join(" ")).toMatch(/SPT is required/)
+    expect(spt?.issues.join(" ")).toMatch(/no approved rule/)
+  })
+
+  it("blocks a source-reported levy when no applicability is configured", () => {
+    const batch = makeBatch()
+    batch.lines[0].component_amounts = [{ component_code: "SPT", amount: "180.00" }]
+    const result = calculateBatchComponents(batch, makeConfig({ applicability: [] }))
+    expect(result.status).toBe("configuration_missing")
+    const spt = result.lines[0].components.find((component) => component.component_code === "SPT")
+    expect(spt).toMatchObject({ calculated_amount: null, status: "configuration_missing" })
+    expect(spt?.issues.join(" ")).toMatch(/no approved levy applicability/)
+  })
+
+  it("blocks an unverified applicability instead of treating it as exempt", () => {
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({
+        applicability: [
+          makeApplicability({
+            applicability: "unverified",
+            legal_position: "legal_confirmation_required",
+          }),
+        ],
+        rules: [makeRule({ id: "rule-1" })],
+      })
+    )
+    const spt = result.lines[0].components.find((component) => component.component_code === "SPT")
+    expect(result.status).toBe("legal_confirmation_required")
+    expect(spt).toMatchObject({ calculated_amount: null, status: "legal_confirmation_required" })
+    expect(spt?.issues.join(" ")).toMatch(/unverified/)
+  })
+
+  it("allows a legally not-applicable levy without a false missing-rate error", () => {
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({
+        applicability: [makeApplicability({ applicability: "not_applicable" })],
+        rules: [makeRule({ id: "rule-1" })],
+      })
+    )
+    expect(result.status).toBe("ready")
+    expect(result.lines[0].components).toHaveLength(0)
+  })
+
+  it("surfaces a source-reported amount for a legally not-applicable levy", () => {
+    const batch = makeBatch()
+    batch.lines[0].component_amounts = [{ component_code: "SPT", amount: "180.00" }]
+    const result = calculateBatchComponents(
+      batch,
+      makeConfig({
+        applicability: [makeApplicability({ applicability: "not_applicable" })],
+      })
+    )
+    expect(result.status).toBe("discrepancy")
+    expect(result.lines[0].components).toHaveLength(1)
+    expect(result.lines[0].components[0]).toMatchObject({
+      component_code: "SPT",
+      calculated_amount: null,
+      reported_amount: "180.00",
+      status: "discrepancy",
+    })
+    expect(result.lines[0].components[0].issues.join(" ")).toMatch(/legally not applicable/)
+  })
+
+  it("does not fall back to an expired rule", () => {
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({
+        applicability: [makeApplicability()],
+        rules: [
+          makeRule({
+            id: "expired",
+            effective_start_date: "2025-01-01",
+            effective_end_date: "2025-12-31",
+          }),
+        ],
+      })
+    )
+    expect(result.status).toBe("configuration_missing")
+    expect(result.lines[0].components[0].calculated_amount).toBeNull()
+  })
+
+  it("does not apply an unapproved rule", () => {
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({
+        applicability: [makeApplicability()],
+        rules: [makeRule({ id: "draft", status: "draft" })],
+      })
+    )
+    expect(result.status).toBe("configuration_missing")
+    expect(result.lines[0].components[0].calculated_amount).toBeNull()
+  })
+
+  it("treats applicability boundaries as inclusive and blocks outside them", () => {
+    const start = "2026-01-01"
+    const end = "2026-01-31"
+    const config = makeConfig({
+      applicability: [makeApplicability({ effective_start_date: start, effective_end_date: end })],
+      rules: [
+        makeRule({
+          id: "rule-jan",
+          effective_start_date: start,
+          effective_end_date: end,
+        }),
+      ],
+      liabilities: [makeLiability({ effective_start_date: start, effective_end_date: end })],
+      policies: [makePolicy({ effective_start_date: start, effective_end_date: end })],
+    })
+    const inside = calculateBatchComponents(makeBatch({ business_date: end }), config)
+    const outside = calculateBatchComponents(makeBatch({ business_date: "2026-02-01" }), config)
+    expect(inside.status).toBe("ready")
+    expect(outside.status).toBe("configuration_missing")
+  })
+
+  it("is deterministic across repeated calculations", () => {
+    const config = makeConfig({
+      applicability: [makeApplicability()],
+      rules: [makeRule({ id: "rule-1" })],
+      liabilities: [makeLiability()],
+      policies: [makePolicy()],
+    })
+    const first = calculateBatchComponents(makeBatch(), config)
+    const second = calculateBatchComponents(makeBatch(), config)
+    expect(second).toEqual(first)
   })
 })

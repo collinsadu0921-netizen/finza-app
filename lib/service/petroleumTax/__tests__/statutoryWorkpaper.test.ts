@@ -253,6 +253,41 @@ function database(): Record<string, Row[]> {
       rule(RULE_SPT_P2, SPT, P2),
       rule(RULE_ESS_P1, ESS, P1),
     ],
+    petroleum_product_levy_applicability: [
+      {
+        id: "app-spt-p1",
+        product_id: P1,
+        component_id: SPT,
+        effective_start_date: "2026-01-01",
+        effective_end_date: "2026-12-31",
+        applicability: "required",
+        legal_position: "confirmed",
+        status: "approved",
+        approved_at: "2025-12-01T00:00:00Z",
+      },
+      {
+        id: "app-spt-p2",
+        product_id: P2,
+        component_id: SPT,
+        effective_start_date: "2026-01-01",
+        effective_end_date: "2026-12-31",
+        applicability: "required",
+        legal_position: "confirmed",
+        status: "approved",
+        approved_at: "2025-12-01T00:00:00Z",
+      },
+      {
+        id: "app-ess-p1",
+        product_id: P1,
+        component_id: ESS,
+        effective_start_date: "2026-01-01",
+        effective_end_date: "2026-12-31",
+        applicability: "required",
+        legal_position: "confirmed",
+        status: "approved",
+        approved_at: "2025-12-01T00:00:00Z",
+      },
+    ],
     petroleum_tax_liability_configs: [
       liability("liab-spt", SPT, P1, "omc"),
       liability("liab-spt-2", SPT, P2, "omc"),
@@ -418,7 +453,8 @@ describe("statutory workpaper builder", () => {
       "2026-01-01",
       "2026-01-31"
     )
-    expect(preview.missing_info.join(" ")).toContain("no approved rule applies")
+    expect(preview.missing_info.join(" ")).toContain("SPT is required for AGO")
+    expect(preview.missing_info.join(" ")).toContain("no approved rule is effective")
   })
 
   it("blocks when the posted journal liability does not agree with the approved snapshot", async () => {

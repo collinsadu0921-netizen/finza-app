@@ -56,6 +56,23 @@ function config(): CalculationConfiguration {
   return {
     components,
     componentsById: new Map(components.map((c) => [c.id, c])),
+    applicabilityByProduct: new Map([
+      [
+        "product-petrol",
+        [
+          {
+            id: "applicability-1",
+            product_id: "product-petrol",
+            component_id: "comp-spt",
+            effective_start_date: "2026-01-01",
+            effective_end_date: "2026-12-31",
+            applicability: "required" as const,
+            legal_position: "confirmed",
+            status: "approved",
+          },
+        ],
+      ],
+    ]),
     rulesByProduct: new Map([
       [
         "product-petrol",
@@ -301,6 +318,26 @@ describe("review treatment preparation", () => {
     expect(prepared.snapshot.review_kind).toBe("reversal")
     expect(prepared.snapshot.reverses_review_id).toBe("review-1")
     expect(prepared.snapshot.lines[0]).toMatchObject({ debit: "180.00", credit: "0.00" })
+  })
+})
+
+describe("Stage 11 Fix 01 - review preparation fails closed", () => {
+  it("does not prepare an approvable snapshot when a required levy has no approved rule", () => {
+    const broken = config()
+    broken.rulesByProduct = new Map()
+    const result = prepareOriginalReview({
+      batch: BATCH,
+      batchPayloadDigest: "a".repeat(64),
+      config: broken,
+      treatment: "full_sale",
+      sourceJournalReference: null,
+      purchaseEvidenceReference: null,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.errors.join(" ")).toMatch(/calculation is incomplete/i)
+      expect(result.errors.join(" ")).toMatch(/SPT.*required/i)
+    }
   })
 })
 

@@ -88,6 +88,19 @@ export type ComponentCatalogueView = {
   classification: string
 }
 
+export type LevyApplicabilityStatus = "required" | "not_applicable" | "unverified"
+
+export type LevyApplicabilityView = {
+  id: string
+  product_id: string
+  component_id: string
+  effective_start_date: string
+  effective_end_date: string
+  applicability: LevyApplicabilityStatus
+  legal_position: string
+  status: string
+}
+
 export type AccountView = { id: string; code: string; name: string }
 
 export type BatchLineView = {

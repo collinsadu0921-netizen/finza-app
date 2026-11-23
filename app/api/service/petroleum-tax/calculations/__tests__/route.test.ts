@@ -24,6 +24,9 @@ jest.mock("@/lib/service/petroleumTax/calculation/loadBatchForCalculation", () =
 
 jest.mock("@/lib/service/petroleumTax/calculation/resolveConfiguration", () => ({
   loadCalculationConfiguration: jest.fn(),
+  selectApplicableApplicability: jest.requireActual(
+    "@/lib/service/petroleumTax/calculation/resolveConfiguration"
+  ).selectApplicableApplicability,
   selectApplicableRule: jest.requireActual(
     "@/lib/service/petroleumTax/calculation/resolveConfiguration"
   ).selectApplicableRule,
@@ -113,6 +116,23 @@ function mockCalculationDeps() {
   jest.mocked(loadCalculationConfiguration).mockResolvedValue({
     components: [{ id: "comp-spt", code: "SPT", name: "Synthetic SPT", classification: "statutory_tax" }],
     componentsById: new Map([["comp-spt", { id: "comp-spt", code: "SPT", name: "Synthetic SPT", classification: "statutory_tax" }]]),
+    applicabilityByProduct: new Map([
+      [
+        PRODUCT,
+        [
+          {
+            id: "app-1",
+            product_id: PRODUCT,
+            component_id: "comp-spt",
+            effective_start_date: "2026-01-01",
+            effective_end_date: "2026-12-31",
+            applicability: "required",
+            legal_position: "confirmed",
+            status: "approved",
+          },
+        ],
+      ],
+    ]),
     rulesByProduct: new Map([
       [
         PRODUCT,

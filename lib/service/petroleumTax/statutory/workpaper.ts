@@ -20,6 +20,7 @@ import type {
   BatchLineView,
   CalculationBatchView,
   ComponentCatalogueView,
+  LevyApplicabilityView,
   LiabilityConfigView,
   PolicyView,
   RuleView,
@@ -163,10 +164,32 @@ function buildHistoricalConfiguration(params: {
   components: ComponentCatalogueView[]
   componentsById: Map<string, ComponentCatalogueView>
   ruleRows: Row[]
+  applicabilityRows: Row[]
   liabilityRows: Row[]
   policyRows: Row[]
 }): CalculationConfiguration {
   const productSet = new Set(params.productIds)
+  const applicabilityByProduct = new Map<string, LevyApplicabilityView[]>()
+  for (const row of params.applicabilityRows) {
+    if (!productSet.has(row.product_id)) continue
+    if (!activeOn(row, params.date)) continue
+    if (!["approved", "superseded"].includes(row.status)) continue
+    if (!wasApprovedBy(row, params.date)) continue
+    const mapped: LevyApplicabilityView = {
+      id: row.id,
+      product_id: row.product_id,
+      component_id: row.component_id,
+      effective_start_date: row.effective_start_date,
+      effective_end_date: row.effective_end_date,
+      applicability: row.applicability,
+      legal_position: row.legal_position,
+      status: "approved",
+    }
+    const list = applicabilityByProduct.get(mapped.product_id) ?? []
+    list.push(mapped)
+    applicabilityByProduct.set(mapped.product_id, list)
+  }
+
   const rulesByProduct = new Map<string, RuleView[]>()
   for (const row of params.ruleRows) {
     if (!productSet.has(row.product_id)) continue
@@ -203,6 +226,7 @@ function buildHistoricalConfiguration(params: {
   return {
     components: params.components,
     componentsById: params.componentsById,
+    applicabilityByProduct,
     rulesByProduct,
     liabilityConfigs,
     policies,
@@ -436,6 +460,16 @@ export async function loadStatutoryBuildContext(
   const ruleViews = ((ruleRows ?? []) as Row[]).map(mapRule)
   const rulesById = new Map(ruleViews.map((rule) => [rule.id, rule]))
 
+  const { data: applicabilityRows } = productIdArray.length
+    ? await supabase
+        .from("petroleum_product_levy_applicability")
+        .select(
+          "id, product_id, component_id, effective_start_date, effective_end_date, applicability, legal_position, status, approved_at"
+        )
+        .in("product_id", productIdArray)
+        .limit(5000)
+    : { data: [] } as any
+
   const { data: liabilityRows } = productIdArray.length
     ? await supabase
         .from("petroleum_tax_liability_configs")
@@ -492,6 +526,7 @@ export async function loadStatutoryBuildContext(
       components,
       componentsById,
       ruleRows: (ruleRows ?? []) as Row[],
+      applicabilityRows: (applicabilityRows ?? []) as Row[],
       liabilityRows: (liabilityRows ?? []) as Row[],
       policyRows: (policyRows ?? []) as Row[],
     })

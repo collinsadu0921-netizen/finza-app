@@ -24,12 +24,14 @@ import type {
   CalculatedComponent,
   CalculationBatchView,
   CalculationStatus,
+  ComponentCatalogueView,
+  LevyApplicabilityView,
   LineCalculation,
 } from "./types"
 import type { BatchArrangementOverride } from "./journalPreview"
 import {
-  isEffectiveOn,
   resolveHistoricalWindow,
+  selectApplicableApplicability,
   selectApplicableRule,
   selectLiabilityConfig,
   selectPolicy,
@@ -110,26 +112,140 @@ export function calculateBatchComponents(
       invalidSourceReasons.push(`Unsupported measurement unit: ${line.unit}`)
     }
 
-    // Components to evaluate: those with approved rules for this product on
-    // the business date, plus any component the source reported amounts for.
+    // Applicability is authoritative and independent of rate rules. A
+    // required levy must be evaluated even when no approved rule exists, so
+    // its absence cannot silently disappear from the calculation.
     const reported = line.component_amounts ?? []
-    const reportedCodes = new Set(reported.map((entry) => entry.component_code.toUpperCase()))
-
     const rulesForProduct = config.rulesByProduct.get(line.product_id) ?? []
-    const ruleComponentIds = new Set(
-      rulesForProduct
-        .filter((rule) => rule.status === "approved" && isEffectiveOn(rule, batch.business_date))
-        .map((rule) => rule.component_id)
+    const applicability = selectApplicableApplicability(
+      config.applicabilityByProduct.get(line.product_id) ?? [],
+      line.product_id,
+      batch.business_date
     )
-    const catalogueComponents = config.components.filter(
-      (component) => ruleComponentIds.has(component.id) || reportedCodes.has(component.code.toUpperCase())
+    const applicabilityByComponentId = new Map(
+      applicability.map((row) => [row.component_id, row])
     )
 
-    for (const catalogue of catalogueComponents) {
+    const componentsToEvaluate: Array<{
+      catalogue: ComponentCatalogueView
+      applicability: LevyApplicabilityView | null
+    }> = []
+
+    for (const row of applicability) {
+      const catalogue = config.componentsById.get(row.component_id)
+      if (!catalogue) {
+        invalidSourceReasons.push(
+          `Levy applicability references unknown component ${row.component_id}.`
+        )
+        continue
+      }
+      if (row.applicability === "not_applicable") {
+        // Legally not applicable: this is a confirmed exemption, not a missing
+        // rate. Do not manufacture a zero amount. A source-reported amount for
+        // a levy the law does not impose must still be surfaced, never dropped.
+        const reportedEntry = reported.find(
+          (entry) => entry.component_code.toUpperCase() === catalogue.code.toUpperCase()
+        )
+        if (reportedEntry) {
+          components.push({
+            component_code: catalogue.code,
+            component_name: catalogue.name,
+            classification: catalogue.classification,
+            rule: null,
+            quantity: line.quantity,
+            unit: line.unit,
+            basis_amount: null,
+            calculated_amount: null,
+            reported_amount: normalizeDecimal(reportedEntry.amount, 2),
+            difference: null,
+            liability: null,
+            treatment: null,
+            policy: null,
+            status: "discrepancy",
+            issues: [
+              `${catalogue.code} is legally not applicable to ${line.product_code} on ${batch.business_date}, but the source reported ${normalizeDecimal(
+                reportedEntry.amount,
+                2
+              )}; no liability is calculated.`,
+            ],
+          })
+        }
+        continue
+      }
+      componentsToEvaluate.push({ catalogue, applicability: row })
+    }
+
+    // A source-reported component is still evaluated if it has no applicability
+    // row, but it is blocked rather than trusted or silently ignored.
+    for (const reportedEntry of reported) {
+      const code = reportedEntry.component_code.toUpperCase()
+      const catalogue = config.components.find(
+        (component) => component.code.toUpperCase() === code
+      )
+      if (!catalogue) {
+        invalidSourceReasons.push(`Source reported unknown component ${code}.`)
+        continue
+      }
+      if (applicabilityByComponentId.has(catalogue.id)) continue
+      componentsToEvaluate.push({ catalogue, applicability: null })
+    }
+
+    const hasApplicability = applicability.length > 0
+    const hasEvaluableComponent = componentsToEvaluate.length > 0
+
+    for (const item of componentsToEvaluate) {
+      const catalogue = item.catalogue
+      const applicabilityRow = item.applicability
       const reportedEntry = reported.find(
         (entry) => entry.component_code.toUpperCase() === catalogue.code.toUpperCase()
       )
       const reportedAmount = reportedEntry ? normalizeDecimal(reportedEntry.amount, 2) : null
+
+      if (applicabilityRow?.applicability === "unverified") {
+        components.push({
+          component_code: catalogue.code,
+          component_name: catalogue.name,
+          classification: catalogue.classification,
+          rule: null,
+          quantity: line.quantity,
+          unit: line.unit,
+          basis_amount: null,
+          calculated_amount: null,
+          reported_amount: reportedAmount,
+          difference: null,
+          liability: null,
+          treatment: null,
+          policy: null,
+          status: "legal_confirmation_required",
+          issues: [
+            `Legal applicability of ${catalogue.code} for ${line.product_code} on ${batch.business_date} is unverified; calculation blocked.`,
+          ],
+        })
+        continue
+      }
+
+      if (!applicabilityRow) {
+        components.push({
+          component_code: catalogue.code,
+          component_name: catalogue.name,
+          classification: catalogue.classification,
+          rule: null,
+          quantity: line.quantity,
+          unit: line.unit,
+          basis_amount: null,
+          calculated_amount: null,
+          reported_amount: reportedAmount,
+          difference: null,
+          liability: null,
+          treatment: null,
+          policy: null,
+          status: "configuration_missing",
+          issues: [
+            `Source reported ${catalogue.code} for ${line.product_code} on ${batch.business_date}, but no approved levy applicability is configured; calculation blocked.`,
+          ],
+        })
+        continue
+      }
 
       const selection = selectApplicableRule(
         rulesForProduct,
@@ -140,13 +256,13 @@ export function calculateBatchComponents(
       const issues: string[] = []
 
       if (!selection.rule) {
+        issues.push(
+          `${catalogue.code} is required for ${line.product_code} on ${batch.business_date}, but no approved rule is effective; calculated amount withheld.`
+        )
         if (reportedAmount != null) {
-          issues.push(
-            `Source reported ${reportedAmount} for ${catalogue.code}, but no approved rule is effective on ${batch.business_date}; calculated amount withheld.`
-          )
-        } else {
-          issues.push(selection.reason ?? "no approved rule is effective on the business date")
+          issues.push(`Source reported ${reportedAmount} for ${catalogue.code}.`)
         }
+        if (selection.reason) issues.push(selection.reason)
         components.push({
           component_code: catalogue.code,
           component_name: catalogue.name,
@@ -330,24 +446,37 @@ export function calculateBatchComponents(
     }
 
     if (components.length === 0) {
-      lineIssues.push(
-        "No approved rule and no source-reported component apply to this product on the business date."
-      )
+      if (!hasApplicability) {
+        lineIssues.push(
+          `No approved levy applicability is configured for ${line.product_code} on ${batch.business_date}; calculation blocked.`
+        )
+      } else if (hasEvaluableComponent) {
+        lineIssues.push(
+          `Required levy components for ${line.product_code} on ${batch.business_date} could not be evaluated; calculation blocked.`
+        )
+      }
+      // If applicability exists and every levy is explicitly not_applicable,
+      // the product legitimately has no levy component for this date.
     }
 
+    const completenessMissing = components.length === 0 && (!hasApplicability || hasEvaluableComponent)
     const lineStatus = worstStatus([
       ...(invalidSourceReasons.length > 0 ? (["invalid_source"] as CalculationStatus[]) : []),
       ...components.map((component) => component.status),
-      ...(components.length === 0 ? (["configuration_missing"] as CalculationStatus[]) : []),
+      ...(completenessMissing ? (["configuration_missing"] as CalculationStatus[]) : []),
     ])
 
     return {
       line,
       components,
       status: lineStatus,
-      ...(invalidSourceReasons.length > 0 ? { issues: [...lineIssues, ...invalidSourceReasons] } : {}),
+      ...(lineIssues.length > 0 || invalidSourceReasons.length > 0
+        ? { issues: [...lineIssues, ...invalidSourceReasons] }
+        : {}),
     }
   })
+
+  const status = worstStatus(lines.map((line) => line.status))
 
   const omcComponents = lines.flatMap((line) =>
     line.components.filter(
@@ -357,16 +486,16 @@ export function calculateBatchComponents(
         (component.status === "ready" || component.status === "discrepancy")
     )
   )
-  const omcTotal = omcComponents.length
-    ? addDecimalStrings(
-        omcComponents.map((component) => component.calculated_amount as string),
-        2
-      )
-    : null
+  // Never expose a complete-looking total for an incomplete calculation.
+  const omcTotal =
+    (status === "ready" || status === "discrepancy") && omcComponents.length
+      ? addDecimalStrings(
+          omcComponents.map((component) => component.calculated_amount as string),
+          2
+        )
+      : null
 
   const journalPreview = buildJournalPreview(batch, lines, config, arrangementOverride)
-
-  const status = worstStatus(lines.map((line) => line.status))
 
   return {
     business_id: batch.business_id,

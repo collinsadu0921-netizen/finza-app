@@ -21,6 +21,7 @@ import type {
   BatchLineView,
   CalculationBatchView,
   ComponentCatalogueView,
+  LevyApplicabilityView,
   LiabilityConfigView,
   PolicyView,
   RuleView,
@@ -38,6 +39,11 @@ export type PricingWindowRef = {
 export type CalculationConfiguration = {
   components: ComponentCatalogueView[]
   componentsById: Map<string, ComponentCatalogueView>
+  /**
+   * Authoritative product x levy applicability. This is independent of rate
+   * rules so a missing rule cannot make a required levy disappear.
+   */
+  applicabilityByProduct: Map<string, LevyApplicabilityView[]>
   rulesByProduct: Map<string, RuleView[]>
   liabilityConfigs: LiabilityConfigView[]
   policies: PolicyView[]
@@ -58,6 +64,24 @@ export function isEffectiveOn(
   date: string
 ): boolean {
   return row.effective_start_date <= date && date <= row.effective_end_date
+}
+
+/**
+ * Picks the approved applicability rows effective for a product on a date.
+ * A missing row is not an exemption: the engine must treat no coverage as a
+ * configuration error unless the product is explicitly marked not_applicable.
+ */
+export function selectApplicableApplicability(
+  rows: LevyApplicabilityView[],
+  productId: string,
+  date: string
+): LevyApplicabilityView[] {
+  return rows.filter(
+    (row) =>
+      row.product_id === productId &&
+      row.status === "approved" &&
+      isEffectiveOn(row, date)
+  )
 }
 
 /**
@@ -165,8 +189,24 @@ export async function loadCalculationConfiguration(
   date: string,
   windowId: string | null
 ): Promise<CalculationConfiguration> {
-  const [componentsRes, rulesRes, configsRes, policiesRes, accountsRes, windowRes] = await Promise.all([
+  const [
+    componentsRes,
+    applicabilityRes,
+    rulesRes,
+    configsRes,
+    policiesRes,
+    accountsRes,
+    windowRes,
+  ] = await Promise.all([
     supabase.from("petroleum_price_components").select("id, code, name, classification"),
+    supabase
+      .from("petroleum_product_levy_applicability")
+      .select(
+        "id, product_id, component_id, effective_start_date, effective_end_date, applicability, legal_position, status"
+      )
+      .in("product_id", productIds.length > 0 ? productIds : ["00000000-0000-0000-0000-000000000000"])
+      .eq("status", "approved")
+      .limit(2000),
     supabase
       .from("petroleum_tax_rules")
       .select(
@@ -204,7 +244,12 @@ export async function loadCalculationConfiguration(
   ])
 
   const failure =
-    componentsRes.error ?? rulesRes.error ?? configsRes.error ?? policiesRes.error ?? accountsRes.error
+    componentsRes.error ??
+    applicabilityRes.error ??
+    rulesRes.error ??
+    configsRes.error ??
+    policiesRes.error ??
+    accountsRes.error
   if (failure) {
     throw new Error(`Failed to load calculation configuration: ${failure.message}`)
   }
@@ -216,6 +261,23 @@ export async function loadCalculationConfiguration(
     classification: row.classification as string,
   }))
   const componentsById = new Map(components.map((component) => [component.id, component]))
+
+  const applicability: LevyApplicabilityView[] = ((applicabilityRes.data ?? []) as Row[]).map((row) => ({
+    id: row.id as string,
+    product_id: row.product_id as string,
+    component_id: row.component_id as string,
+    effective_start_date: row.effective_start_date as string,
+    effective_end_date: row.effective_end_date as string,
+    applicability: row.applicability as LevyApplicabilityView["applicability"],
+    legal_position: row.legal_position as string,
+    status: row.status as string,
+  }))
+  const applicabilityByProduct = new Map<string, LevyApplicabilityView[]>()
+  for (const row of applicability) {
+    const list = applicabilityByProduct.get(row.product_id) ?? []
+    list.push(row)
+    applicabilityByProduct.set(row.product_id, list)
+  }
 
   const rules: RuleView[] = ((rulesRes.data ?? []) as Row[]).map((row) => ({
     id: row.id as string,
@@ -309,6 +371,7 @@ export async function loadCalculationConfiguration(
   return {
     components,
     componentsById,
+    applicabilityByProduct,
     rulesByProduct,
     liabilityConfigs,
     policies,

@@ -90,6 +90,26 @@ export function prepareOriginalReview(params: {
   const preview = calculation.journal_preview
   const hasOmc = calculation.omc_remittable_total != null
 
+  // A missing or unverified levy must never produce an approvable snapshot,
+  // even if the remaining components could form a balanced preview.
+  if (calculation.status !== "ready" && calculation.status !== "discrepancy") {
+    const details = calculation.lines.flatMap((line) => {
+      const lineDetails = line.issues ?? []
+      const componentDetails = line.components
+        .filter((component) => component.status !== "ready" && component.status !== "discrepancy")
+        .map(
+          (component) =>
+            `${component.component_code} (${line.line.product_code} on ${batch.business_date}): ${component.issues.join(" ")}`
+        )
+      return [...lineDetails, ...componentDetails]
+    })
+    errors.push(
+      `Petroleum tax calculation is incomplete (${calculation.status}); approval and posting are blocked.${
+        details.length > 0 ? " " + details.join(" ") : ""
+      }`
+    )
+  }
+
   if (treatment === "supplier_borne" && hasOmc) {
     errors.push(
       "Supplier-borne treatment conflicts with OMC-remittable components in this batch; select full-sale or adjustment treatment."
