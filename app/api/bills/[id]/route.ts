@@ -251,8 +251,43 @@ export async function PUT(
 
     // Petroleum lines: recompute the levy breakdown from approved server-side
     // configuration whenever a draft bill's lines are replaced.
+    const hasPetroleumItems =
+      !isImportBill &&
+      Array.isArray(items) &&
+      items.some((item: Record<string, unknown>) =>
+        String(item.petroleum_product_id ?? "").trim()
+      )
+    const replacingPetroleumLines = hasPetroleumItems
+    let legacyPetroleumBasis = false
+    if (replacingPetroleumLines) {
+      const { data: existingPetroleumLines } = await supabase
+        .from("bill_items")
+        .select("petroleum_product_id, petroleum_pricing_basis_version")
+        .eq("bill_id", billId)
+      legacyPetroleumBasis = (
+        Array.isArray(existingPetroleumLines) ? existingPetroleumLines : []
+      ).some(
+        (row: {
+          petroleum_product_id?: string | null
+          petroleum_pricing_basis_version?: number | null
+        }) =>
+          row.petroleum_product_id != null &&
+          Number(row.petroleum_pricing_basis_version ?? 1) < 2
+      )
+      if (legacyPetroleumBasis && body.confirm_petroleum_price_basis !== true) {
+        return NextResponse.json(
+          {
+            error:
+              "This draft uses the earlier ambiguous petroleum price basis. Confirm whether the entered line price includes or excludes the separately charged levies before saving the recalculated lines.",
+            code: "PETROLEUM_PRICE_BASIS_CONFIRMATION_REQUIRED",
+          },
+          { status: 422 }
+        )
+      }
+    }
+
     const petroleumByIndex = new Map<number, PetroleumLevyResult>()
-    if (!isImportBill && Array.isArray(items) && items.length > 0) {
+    if (replacingPetroleumLines) {
       const effectiveDate = String(issue_date ?? existingBill.issue_date ?? "")
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index] as Record<string, unknown>
@@ -296,6 +331,17 @@ export async function PUT(
       (result) => !isPetroleumLevyResolved(result.status)
     )
 
+    const levyAdditionByIndex = new Map<number, number>()
+    for (const [index, result] of petroleumByIndex) {
+      if (result.treatment === "separate" && result.payable_levy_total != null) {
+        levyAdditionByIndex.set(index, Number(result.payable_levy_total) || 0)
+      }
+    }
+    const totalLevyAddition =
+      Math.round(
+        Array.from(levyAdditionByIndex.values()).reduce((sum, value) => sum + value, 0) * 100
+      ) / 100
+
     if (status !== undefined && status !== "draft" && petroleumUnresolved) {
       return NextResponse.json(
         {
@@ -316,12 +362,17 @@ export async function PUT(
     if (status !== undefined && status !== "draft" && items === undefined) {
       const { data: unresolvedLines } = await supabase
         .from("bill_items")
-        .select("id, petroleum_calculation_status")
+        .select("petroleum_calculation_status, petroleum_pricing_basis_version")
         .eq("bill_id", billId)
-        .not("petroleum_product_id", "is", null)
-      const unresolved = (unresolvedLines ?? []).some(
-        (row: { petroleum_calculation_status?: string | null }) =>
-          !isPetroleumLevyResolved(row.petroleum_calculation_status)
+      const unresolved = (
+        Array.isArray(unresolvedLines) ? unresolvedLines : []
+      ).some(
+        (row: {
+          petroleum_calculation_status?: string | null
+          petroleum_pricing_basis_version?: number | null
+        }) =>
+          !isPetroleumLevyResolved(row.petroleum_calculation_status) ||
+          Number(row.petroleum_pricing_basis_version ?? 1) < 2
       )
       if (unresolved) {
         return NextResponse.json(
@@ -411,39 +462,41 @@ export async function PUT(
       updateData.total                    = grandTotal
 
     } else if (items && items.length > 0) {
-      // ── Standard bill: reverse-calculate taxes from tax-inclusive total ───
+      // ── Standard bill: taxes apply to the tax-inclusive taxable pool; ─────
+      // separately charged petroleum levies sit outside that pool and are
+      // added once after tax.
       updateData.bill_type = "standard"
 
-      const subtotalIncludingTaxes = items.reduce((sum: number, item: any) => {
+      const taxablePool = Math.round(items.reduce((sum: number, item: any) => {
         const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
         const discount = Number(item.discount_amount) || 0
-        return sum + lineTotal - discount
-      }, 0)
+        return sum + Math.round((lineTotal - discount) * 100) / 100
+      }, 0) * 100) / 100
 
       let taxResult
       if (apply_taxes !== undefined ? apply_taxes : true) {
         const { baseAmount, taxBreakdown } = calculateBaseFromTotalIncludingTaxes(
-          subtotalIncludingTaxes,
+          taxablePool,
           true
         )
         taxResult = {
-          subtotalBeforeTax: baseAmount,
+          subtotalBeforeTax: Math.round((baseAmount + totalLevyAddition) * 100) / 100,
           nhil: taxBreakdown.nhil,
           getfund: taxBreakdown.getfund,
           covid: taxBreakdown.covid,
           vat: taxBreakdown.vat,
           totalTax: taxBreakdown.totalTax,
-          grandTotal: subtotalIncludingTaxes,
+          grandTotal: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
         }
       } else {
         taxResult = {
-          subtotalBeforeTax: subtotalIncludingTaxes,
+          subtotalBeforeTax: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
           nhil: 0,
           getfund: 0,
           covid: 0,
           vat: 0,
           totalTax: 0,
-          grandTotal: subtotalIncludingTaxes,
+          grandTotal: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
         }
       }
 
@@ -631,10 +684,13 @@ export async function PUT(
           discount_amount: Number(item.discount_amount) || 0,
           line_subtotal:
             (Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
-            (Number(item.discount_amount) || 0),
+            (Number(item.discount_amount) || 0) +
+            (levyAdditionByIndex.get(index) || 0),
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
-          ...(levied ? toPetroleumBillItemColumns(levied) : {}),
+          ...(levied
+            ? toPetroleumBillItemColumns(levied, { pricingBasisVersion: 2 })
+            : {}),
         }
       })
 

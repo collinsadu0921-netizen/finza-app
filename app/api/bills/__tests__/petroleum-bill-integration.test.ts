@@ -119,6 +119,8 @@ function petroleumResult(status: "ready" | "legal_confirmation_required") {
       calculated_total: resolved ? "1930.00" : null,
       supplier_reported_total: null,
       difference_total: null,
+      payable_levy_total: null,
+      supplier_amounts_complete: true,
       issues: resolved ? [] : ["Legal applicability is unverified"],
       config_fingerprint: "a".repeat(64),
     },
@@ -129,6 +131,7 @@ function installSupabase(options: {
   duplicate?: boolean
   existingStatus?: string
   existingUnresolvedLine?: boolean
+  existingPetroleumLines?: Array<Record<string, unknown>>
   inserts: InsertCapture[]
   openUpdates: number[]
 }) {
@@ -211,21 +214,23 @@ function installSupabase(options: {
             })
           ),
           select: jest.fn(() => ({
-            eq: jest.fn(() => ({
-              not: jest.fn(() =>
-                Promise.resolve({
-                  data: options.existingUnresolvedLine
+            eq: jest.fn(() =>
+              Promise.resolve({
+                data:
+                  options.existingPetroleumLines ??
+                  (options.existingUnresolvedLine
                     ? [
                         {
                           id: "line-1",
+                          petroleum_product_id: "product-ago",
                           petroleum_calculation_status: "legal_confirmation_required",
+                          petroleum_pricing_basis_version: 2,
                         },
                       ]
-                    : [],
-                  error: null,
-                })
-              ),
-            })),
+                    : []),
+                error: null,
+              })
+            ),
           })),
         })
       }
@@ -448,5 +453,300 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     >
     expect(itemsInsert[0].line_subtotal).toBe(2750)
     expect(itemsInsert[0].petroleum_calculation_status).toBe("ready")
+  })
+
+  it("does not add levies that are included in the fuel price", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        ...base.value,
+        treatment: "included",
+        calculated_total: "15000.00",
+        payable_levy_total: null,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: false,
+        items: [
+          {
+            description: "Diesel all-in",
+            qty: 1000,
+            unit_price: 115,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+          },
+        ],
+      })
+    )
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    expect(Number(billInsert.total)).toBe(115000)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(Number(itemsInsert[0].line_subtotal)).toBe(115000)
+    expect(itemsInsert[0].petroleum_payable_levy_total).toBeNull()
+  })
+
+  it("adds separately charged levies exactly once", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        ...base.value,
+        treatment: "separate",
+        calculated_total: "15000.00",
+        payable_levy_total: "15000.00",
+        supplier_amounts_complete: true,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: false,
+        items: [
+          {
+            description: "Diesel base",
+            qty: 1000,
+            unit_price: 100,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "separate",
+            petroleum_supplier_amounts: [
+              { component_code: "ESSDRL", amount: "15000.00" },
+            ],
+          },
+        ],
+      })
+    )
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    expect(Number(billInsert.total)).toBe(115000)
+    expect(Number(billInsert.subtotal)).toBe(115000)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(Number(itemsInsert[0].line_subtotal)).toBe(115000)
+    expect(Number(itemsInsert[0].petroleum_payable_levy_total)).toBe(15000)
+  })
+
+  it("keeps discounts and VAT correct with a separately charged levy", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        ...base.value,
+        treatment: "separate",
+        calculated_total: "15000.00",
+        payable_levy_total: "15000.00",
+        supplier_amounts_complete: true,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel base",
+            qty: 1000,
+            unit_price: 100,
+            discount_amount: 1000,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "separate",
+            petroleum_supplier_amounts: [
+              { component_code: "ESSDRL", amount: "15000.00" },
+            ],
+          },
+        ],
+      })
+    )
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    // Taxable pool 99,000 (VAT-inclusive) -> base 82,500 + tax 16,500.
+    // Levy added once: 15,000. Payable = 99,000 + 15,000 = 114,000.
+    expect(Number(billInsert.subtotal)).toBe(97500)
+    expect(Number(billInsert.total_tax)).toBe(16500)
+    expect(Number(billInsert.total)).toBe(114000)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(Number(itemsInsert[0].line_subtotal)).toBe(114000)
+  })
+
+  it("totals petroleum and ordinary lines together without double counting", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        ...base.value,
+        treatment: "separate",
+        calculated_total: "15000.00",
+        payable_levy_total: "15000.00",
+        supplier_amounts_complete: true,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: false,
+        items: [
+          {
+            description: "Diesel base",
+            qty: 1000,
+            unit_price: 100,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "separate",
+            petroleum_supplier_amounts: [
+              { component_code: "ESSDRL", amount: "15000.00" },
+            ],
+          },
+          { description: "Depot handling", qty: 1, unit_price: 500, discount_amount: 0 },
+        ],
+      })
+    )
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    expect(Number(billInsert.total)).toBe(115500)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(Number(itemsInsert[0].line_subtotal)).toBe(115000)
+    expect(Number(itemsInsert[1].line_subtotal)).toBe(500)
+  })
+
+  it("keeps a separate line in draft until supplier amounts are confirmed", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        ...base.value,
+        status: "reconciliation_required",
+        treatment: "separate",
+        calculated_total: null,
+        payable_levy_total: "15000.00",
+        supplier_amounts_complete: false,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: false,
+        items: [
+          {
+            description: "Diesel base",
+            qty: 1000,
+            unit_price: 100,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "separate",
+            petroleum_supplier_amounts: [],
+          },
+        ],
+      })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(201)
+    expect(body.petroleum_unresolved).toBe(true)
+    expect(body.bill.status).toBe("draft")
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    expect(Number(billInsert.total)).toBe(115000)
+    expect(inserts.some((entry) => entry.table === "bills.update")).toBe(false)
+  })
+
+  it("requires explicit confirmation before recalculating a legacy price basis", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({
+      inserts,
+      openUpdates: [],
+      existingStatus: "draft",
+      existingPetroleumLines: [
+        {
+          id: "line-1",
+          petroleum_product_id: PRODUCT_ID,
+          petroleum_calculation_status: "ready",
+          petroleum_pricing_basis_version: 1,
+        },
+      ],
+    })
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue(petroleumResult("ready"))
+
+    const legacyBody = {
+      issue_date: "2026-11-24",
+      status: "draft",
+      apply_taxes: false,
+      items: [
+        {
+          description: "Diesel",
+          qty: 1000,
+          unit_price: 100,
+          discount_amount: 0,
+          petroleum_product_id: PRODUCT_ID,
+          petroleum_levy_treatment: "included",
+          petroleum_supplier_amounts: [],
+        },
+      ],
+    }
+
+    const blocked = await PUT(
+      new NextRequest(`http://localhost/api/bills/${BILL_ID}`, {
+        method: "PUT",
+        body: JSON.stringify(legacyBody),
+        headers: { "content-type": "application/json" },
+      }),
+      { params: Promise.resolve({ id: BILL_ID }) }
+    )
+    expect(blocked.status).toBe(422)
+    expect((await blocked.json()).code).toBe("PETROLEUM_PRICE_BASIS_CONFIRMATION_REQUIRED")
+
+    const confirmed = await PUT(
+      new NextRequest(`http://localhost/api/bills/${BILL_ID}`, {
+        method: "PUT",
+        body: JSON.stringify({ ...legacyBody, confirm_petroleum_price_basis: true }),
+        headers: { "content-type": "application/json" },
+      }),
+      { params: Promise.resolve({ id: BILL_ID }) }
+    )
+    expect(confirmed.status).toBe(200)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0].petroleum_pricing_basis_version).toBe(2)
   })
 })

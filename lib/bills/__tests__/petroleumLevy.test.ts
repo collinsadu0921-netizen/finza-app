@@ -215,17 +215,66 @@ describe("supplier bill petroleum levy adapter", () => {
     const result = build(makeConfig(), {
       treatment: "separate",
       lineTotal: "1000.00",
+      supplierAmounts: [
+        { component_code: "ENERGY_FUND_LEVY", amount: "10.00" },
+        { component_code: "ESSDRL", amount: "1930.00" },
+        { component_code: "ROAD_FUND_LEVY", amount: "480.00" },
+        { component_code: "SPT", amount: "460.00" },
+      ],
     })
     expect(result.status).toBe("discrepancy")
     expect(result.issues.join(" ")).toMatch(/lower than the separately charged levies/)
+    expect(result.payable_levy_total).toBe("2880.00")
   })
 
   it("accepts a separate-charge line total that covers the levies", () => {
     const result = build(makeConfig(), {
       treatment: "separate",
       lineTotal: "3000.00",
+      supplierAmounts: [
+        { component_code: "ENERGY_FUND_LEVY", amount: "10.00" },
+        { component_code: "ESSDRL", amount: "1930.00" },
+        { component_code: "ROAD_FUND_LEVY", amount: "480.00" },
+        { component_code: "SPT", amount: "460.00" },
+      ],
     })
     expect(result.status).toBe("ready")
+    expect(result.payable_levy_total).toBe("2880.00")
+  })
+
+  it("requires supplier-reported amounts before a separate line can be finalized", () => {
+    const result = build(makeConfig(), { treatment: "separate" })
+    expect(result.status).toBe("reconciliation_required")
+    expect(result.supplier_amounts_complete).toBe(false)
+    expect(result.payable_levy_total).toBe("2880.00")
+    expect(result.calculated_total).toBeNull()
+    expect(isPetroleumLevyResolved(result.status)).toBe(false)
+  })
+
+  it("keeps included levies out of the payable", () => {
+    const result = build(makeConfig())
+    expect(result.status).toBe("ready")
+    expect(result.payable_levy_total).toBeNull()
+    expect(result.supplier_amounts_complete).toBe(true)
+  })
+
+  it("uses the supplier-reported total once for a complete separate line", () => {
+    const result = build(makeConfig(), {
+      treatment: "separate",
+      lineTotal: "12000.00",
+      supplierAmounts: [
+        { component_code: "ENERGY_FUND_LEVY", amount: "10.00" },
+        { component_code: "ESSDRL", amount: "1900.00" },
+        { component_code: "ROAD_FUND_LEVY", amount: "480.00" },
+        { component_code: "SPT", amount: "460.00" },
+      ],
+    })
+    expect(result.status).toBe("discrepancy")
+    expect(result.payable_levy_total).toBe("2850.00")
+    expect(result.difference_total).toBe("30.00")
+    const ess = result.components.find((component) => component.component_code === "ESSDRL")
+    expect(ess?.calculated_amount).toBe("1930.00")
+    expect(ess?.supplier_reported_amount).toBe("1900.00")
   })
 
   it("treats a confirmed not-applicable levy as no charge", () => {

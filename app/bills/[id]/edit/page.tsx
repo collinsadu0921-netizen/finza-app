@@ -33,6 +33,8 @@ type LineItem = {
   petroleum_levy_treatment: "included" | "separate"
   petroleum_supplier_amounts: Record<string, string>
   petroleum_calculation_status?: string | null
+  petroleum_levy_payable_total?: string | null
+  petroleum_pricing_basis_version?: number | null
 }
 
 const round2 = (value: number): number => Math.round((value || 0) * 100) / 100
@@ -88,6 +90,8 @@ function EditBillPageContent() {
   const [items, setItems] = useState<LineItem[]>([])
   const [applyTaxes, setApplyTaxes] = useState(true)
   const [status, setStatus] = useState<string>("draft")
+  const [hasLegacyPetroleumLines, setHasLegacyPetroleumLines] = useState(false)
+  const [confirmPetroleumPriceBasis, setConfirmPetroleumPriceBasis] = useState(false)
   const [businessCountry, setBusinessCountry] = useState<string | null>(null)
   const [currencyCode, setCurrencyCode] = useState<string>("")
   const [currencySymbol, setCurrencySymbol] = useState<string>("")
@@ -223,35 +227,48 @@ function EditBillPageContent() {
       } else {
         // Standard bill — load line items
         if (data.items && data.items.length > 0) {
-          setItems(
-            data.items.map((item: any) => {
-              const supplierAmounts: Record<string, string> = {}
-              for (const component of Array.isArray(item.petroleum_levies)
-                ? item.petroleum_levies
-                : []) {
-                if (component?.supplier_reported_amount != null) {
-                  supplierAmounts[component.component_code] = String(
-                    component.supplier_reported_amount
-                  )
-                }
+          const mappedItems: LineItem[] = data.items.map((item: any) => {
+            const supplierAmounts: Record<string, string> = {}
+            for (const component of Array.isArray(item.petroleum_levies)
+              ? item.petroleum_levies
+              : []) {
+              if (component?.supplier_reported_amount != null) {
+                supplierAmounts[component.component_code] = String(
+                  component.supplier_reported_amount
+                )
               }
-              return {
-                id: item.id || Date.now().toString() + Math.random(),
-                description: item.description || "",
-                qty: Number(item.qty) || 0,
-                unit_price: Number(item.unit_price) || 0,
-                discount_type: "amount",
-                discount_value: Number(item.discount_amount) || 0,
-                discount_amount: Number(item.discount_amount) || 0,
-                material_id: item.material_id || null,
-                petroleum_product_id: item.petroleum_product_id || null,
-                petroleum_levy_treatment:
-                  item.petroleum_levy_treatment === "separate" ? "separate" : "included",
-                petroleum_supplier_amounts: supplierAmounts,
-                petroleum_calculation_status:
-                  item.petroleum_calculation_status ?? null,
-              }
-            })
+            }
+            return {
+              id: item.id || Date.now().toString() + Math.random(),
+              description: item.description || "",
+              qty: Number(item.qty) || 0,
+              unit_price: Number(item.unit_price) || 0,
+              discount_type: "amount",
+              discount_value: Number(item.discount_amount) || 0,
+              discount_amount: Number(item.discount_amount) || 0,
+              material_id: item.material_id || null,
+              petroleum_product_id: item.petroleum_product_id || null,
+              petroleum_levy_treatment:
+                item.petroleum_levy_treatment === "separate" ? "separate" : "included",
+              petroleum_supplier_amounts: supplierAmounts,
+              petroleum_calculation_status:
+                item.petroleum_calculation_status ?? null,
+              petroleum_levy_payable_total:
+                item.petroleum_payable_levy_total != null
+                  ? String(item.petroleum_payable_levy_total)
+                  : null,
+              petroleum_pricing_basis_version: Number(
+                item.petroleum_pricing_basis_version ?? 1
+              ),
+            }
+          })
+          setItems(mappedItems)
+          setHasLegacyPetroleumLines(
+            mappedItems.some(
+              (entry) =>
+                entry.petroleum_product_id != null &&
+                Number(entry.petroleum_pricing_basis_version ?? 1) < 2
+            )
           )
         } else {
           setItems([
@@ -378,37 +395,41 @@ function EditBillPageContent() {
   const importGrandTotal = vatBase + (importTaxResult.totalTax ?? 0) + clearingAmt
 
   // ── Standard calculations ──────────────────────────────────────────────────
-  const subtotalIncludingTaxes = items.reduce((sum, item) => {
+  const taxablePool = items.reduce((sum, item) => {
     const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
     const discount  = getDiscountAmount(item)
     return sum + lineTotal - discount
   }, 0)
+  const totalLevyAddition = items.reduce(
+    (sum, item) => sum + (Number(item.petroleum_levy_payable_total) || 0),
+    0
+  )
   const totalDiscount = items.reduce((sum, item) => sum + getDiscountAmount(item), 0)
 
   const taxResult = applyTaxes
     ? (() => {
         const { baseAmount, taxBreakdown } = calculateBaseFromTotalIncludingTaxes(
-          subtotalIncludingTaxes,
+          taxablePool,
           true
         )
         return {
-          subtotalBeforeTax: baseAmount,
+          subtotalBeforeTax: baseAmount + totalLevyAddition,
           nhil: taxBreakdown.nhil,
           getfund: taxBreakdown.getfund,
           covid: taxBreakdown.covid,
           vat: taxBreakdown.vat,
           totalTax: taxBreakdown.totalTax,
-          grandTotal: subtotalIncludingTaxes,
+          grandTotal: taxablePool + totalLevyAddition,
         }
       })()
     : {
-        subtotalBeforeTax: subtotalIncludingTaxes,
+        subtotalBeforeTax: taxablePool + totalLevyAddition,
         nhil: 0,
         getfund: 0,
         covid: 0,
         vat: 0,
         totalTax: 0,
-        grandTotal: subtotalIncludingTaxes,
+        grandTotal: taxablePool + totalLevyAddition,
       }
 
   const homeCurrencyDisplay = resolveCurrencyDisplay({
@@ -495,6 +516,7 @@ function EditBillPageContent() {
         notes: notes.trim() || null,
         apply_taxes: applyTaxes,
         status,
+        confirm_petroleum_price_basis: confirmPetroleumPriceBasis,
         bill_type: isImportBill ? "import" : "standard",
         currency_code: isDocForeign ? fxCurrencyCode : null,
         fx_rate:
@@ -796,6 +818,29 @@ function EditBillPageContent() {
                   </span>
                 </div>
               </div>
+
+              {hasLegacyPetroleumLines && !isImportBill && (
+                <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  <p className="font-semibold">
+                    Petroleum price basis needs confirmation
+                  </p>
+                  <p className="mt-1 text-xs">
+                    This draft was created before the included/separate price basis was made
+                    explicit. Confirm that each petroleum line price follows its selected
+                    treatment (included in the price, or excluding separately charged levies)
+                    before the bill can be recalculated and finalized.
+                  </p>
+                  <label className="mt-2 flex items-start gap-2 text-xs font-medium">
+                    <input
+                      type="checkbox"
+                      checked={confirmPetroleumPriceBasis}
+                      onChange={(event) => setConfirmPetroleumPriceBasis(event.target.checked)}
+                      className="mt-0.5"
+                    />
+                    I confirm the petroleum line price basis shown above.
+                  </label>
+                </div>
+              )}
 
               {isImportBill ? (
                 /* ── IMPORT BREAKDOWN ─────────────────────────────────── */
@@ -1267,17 +1312,23 @@ function EditBillPageContent() {
                             }}
                             onPreview={(preview) => {
                               const status = preview?.status ?? null
+                              const payable = preview?.payable_levy_total ?? null
                               setItems((prev) => {
                                 const current = prev.find((entry) => entry.id === item.id)
                                 if (
                                   !current ||
-                                  current.petroleum_calculation_status === status
+                                  (current.petroleum_calculation_status === status &&
+                                    (current.petroleum_levy_payable_total ?? null) === payable)
                                 ) {
                                   return prev
                                 }
                                 return prev.map((entry) =>
                                   entry.id === item.id
-                                    ? { ...entry, petroleum_calculation_status: status }
+                                    ? {
+                                        ...entry,
+                                        petroleum_calculation_status: status,
+                                        petroleum_levy_payable_total: payable,
+                                      }
                                     : entry
                                 )
                               })

@@ -42,6 +42,8 @@ export type PetroleumLevyPreview = {
   calculated_total: string | null
   supplier_reported_total: string | null
   difference_total: string | null
+  payable_levy_total: string | null
+  supplier_amounts_complete: boolean
   issues: string[]
 }
 
@@ -232,7 +234,19 @@ export default function PetroleumLevyPanel({
                 Difference: {currencySymbol}{preview.difference_total}
               </span>
             )}
+            {preview.payable_levy_total != null && (
+              <span className="text-xs font-medium text-indigo-700">
+                Added to bill: {currencySymbol}{preview.payable_levy_total}
+              </span>
+            )}
           </div>
+
+          {value.treatment === "separate" && preview.supplier_amounts_complete === false && (
+            <p className="mb-2 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800">
+              Supplier-reported amounts are required for every levy before this bill can be
+              opened or posted. Expected amounts are shown for reconciliation only.
+            </p>
+          )}
 
           <table className="w-full text-xs">
             <thead>

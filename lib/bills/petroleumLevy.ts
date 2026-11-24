@@ -70,6 +70,8 @@ export type PetroleumLevyComponentRecord = {
   source_reference: string | null
 }
 
+export type PetroleumLevyResultStatus = CalculationStatus | "reconciliation_required"
+
 export type PetroleumLevyResult = {
   product_id: string
   product_code: string
@@ -78,11 +80,15 @@ export type PetroleumLevyResult = {
   quantity: string
   transaction_date: string
   treatment: PetroleumLevyTreatment
-  status: CalculationStatus
+  status: PetroleumLevyResultStatus
   components: PetroleumLevyComponentRecord[]
   calculated_total: string | null
   supplier_reported_total: string | null
   difference_total: string | null
+  /** Amount added once to the payable for a separately charged line. */
+  payable_levy_total: string | null
+  /** Every applicable levy has a supplier-reported amount (separate lines). */
+  supplier_amounts_complete: boolean
   issues: string[]
   config_fingerprint: string
 }
@@ -266,7 +272,28 @@ export function buildPetroleumLevyResult(params: {
       ? subtractDecimalStrings(calculatedTotal, reportedTotal, 2)
       : null
 
-  let status = line.status
+  let status: PetroleumLevyResultStatus = line.status
+  const requiresSupplierAmounts = treatment === "separate"
+  const reconciliationComponents = components.filter(
+    (component) => component.calculated_amount != null
+  )
+  const supplierAmountsComplete = requiresSupplierAmounts
+    ? reconciliationComponents.every(
+        (component) => component.supplier_reported_amount != null
+      )
+    : true
+
+  if (
+    (status === "ready" || status === "discrepancy") &&
+    requiresSupplierAmounts &&
+    !supplierAmountsComplete
+  ) {
+    status = "reconciliation_required"
+    issues.push(
+      "Separately charged levies require the supplier-reported amount for every levy before the bill can be finalized."
+    )
+  }
+
   if (
     treatment === "separate" &&
     calculatedTotal != null &&
@@ -280,7 +307,15 @@ export function buildPetroleumLevyResult(params: {
     if (status === "ready") status = "discrepancy"
   }
 
-  // A blocked line must not expose a complete-looking levy total.
+  // A separately charged line adds the supplier's confirmed levy total once.
+  // Without supplier confirmation the expected amount is shown but the line
+  // remains unresolved and cannot be finalized.
+  const payableLevyTotal = requiresSupplierAmounts
+    ? supplierAmountsComplete
+      ? reportedTotal
+      : calculatedTotal
+    : null
+
   const resolved = isPetroleumLevyResolved(status)
   const exposedCalculatedTotal = resolved ? calculatedTotal : null
   const exposedDifferenceTotal = resolved ? differenceTotal : null
@@ -312,6 +347,8 @@ export function buildPetroleumLevyResult(params: {
     calculated_total: exposedCalculatedTotal,
     supplier_reported_total: reportedTotal,
     difference_total: exposedDifferenceTotal,
+    payable_levy_total: status === "reconciliation_required" ? payableLevyTotal : resolved ? payableLevyTotal : null,
+    supplier_amounts_complete: supplierAmountsComplete,
     issues,
     config_fingerprint,
   }
@@ -322,7 +359,11 @@ export function buildPetroleumLevyResult(params: {
  * client-supplied rate, status or amount is copied through.
  */
 export function toPetroleumBillItemColumns(
-  result: PetroleumLevyResult
+  result: PetroleumLevyResult,
+  options: {
+    pricingBasisVersion?: 1 | 2
+    statusOverride?: PetroleumLevyResultStatus
+  } = {}
 ): Record<string, unknown> {
   return {
     petroleum_product_id: result.product_id,
@@ -331,11 +372,14 @@ export function toPetroleumBillItemColumns(
     petroleum_quantity: result.quantity,
     petroleum_transaction_date: result.transaction_date,
     petroleum_levy_treatment: result.treatment,
-    petroleum_calculation_status: result.status,
+    petroleum_calculation_status: options.statusOverride ?? result.status,
     petroleum_levies: result.components,
     petroleum_calculated_total: result.calculated_total,
     petroleum_supplier_total: result.supplier_reported_total,
     petroleum_difference_total: result.difference_total,
+    petroleum_payable_levy_total: result.payable_levy_total,
+    petroleum_supplier_amounts_complete: result.supplier_amounts_complete,
+    petroleum_pricing_basis_version: options.pricingBasisVersion ?? 2,
     petroleum_calculated_at: new Date().toISOString(),
     petroleum_config_fingerprint: result.config_fingerprint,
   }

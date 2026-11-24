@@ -105,7 +105,13 @@ describe("PUT /api/bills/[id] — posted line edit guard", () => {
           }
         }
         if (table === "bill_items") {
-          return { delete: billItemsDelete, insert: billItemsInsert }
+          return {
+            delete: billItemsDelete,
+            insert: billItemsInsert,
+            select: jest.fn(() => ({
+              eq: jest.fn(() => Promise.resolve({ data: [], error: null })),
+            })),
+          }
         }
         if (table === "businesses") {
           return {

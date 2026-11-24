@@ -106,6 +106,8 @@ type BillItem = {
   petroleum_calculated_total?: string | null
   petroleum_supplier_total?: string | null
   petroleum_difference_total?: string | null
+  petroleum_payable_levy_total?: string | null
+  petroleum_pricing_basis_version?: number | null
   petroleum_levies?: Array<{
     component_code: string
     component_name: string
@@ -601,6 +603,11 @@ Thank you.`
                             >
                               {petroleumStatusLabel(item.petroleum_calculation_status)}
                             </span>
+                            {Number(item.petroleum_pricing_basis_version ?? 2) < 2 && (
+                              <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                                Price basis confirmation required
+                              </span>
+                            )}
                           </div>
 
                           {Array.isArray(item.petroleum_levies) &&
@@ -703,6 +710,15 @@ Thank you.`
                                   {item.petroleum_difference_total}
                                 </span>
                               )}
+                            {item.petroleum_payable_levy_total != null && (
+                              <span>
+                                Levy added to bill:{" "}
+                                <span className="font-semibold text-slate-800">
+                                  {docCurrencyDisplay}
+                                  {item.petroleum_payable_levy_total}
+                                </span>
+                              </span>
+                            )}
                           </div>
                         </div>
                       ))}

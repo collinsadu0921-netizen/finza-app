@@ -242,97 +242,6 @@ export async function POST(request: NextRequest) {
 
     const fxCurrencySymbol = isFxBill ? (getCurrencySymbol(currency_code) || currency_code) : null
 
-    // Calculate totals using Ghana Tax Engine
-    let taxResult
-
-    if (bill_type === "import") {
-      // Import bill: VAT/NHIL/GETFund applied ON TOP of the VAT base
-      // VAT base = CIF + import duty + all port levies
-      // The user enters CIF-inclusive total; taxes are added on top by ICUMS
-      // Round the sum explicitly — Number() parsing + addition can produce
-      // floating-point noise (e.g. 150.07000000000002) which would taint the tax calc.
-      const vatBase = Math.round((
-        Number(cif_value) + Number(import_duty_amount)
-        + Number(ecowas_levy) + Number(au_levy)
-        + Number(exim_levy) + Number(sil_levy) + Number(examination_fee)
-      ) * 100) / 100
-
-      if (apply_taxes) {
-        // For imports, taxes are applied ON TOP (exclusive), not extracted from total
-        const importTax = calculateGhanaTaxesFromLineItems([{ quantity: 1, unit_price: vatBase }])
-        taxResult = {
-          subtotalBeforeTax: vatBase,
-          nhil: importTax.nhil ?? 0,
-          getfund: importTax.getfund ?? 0,
-          covid: 0,
-          vat: importTax.vat ?? 0,
-          totalTax: importTax.totalTax ?? 0,
-          grandTotal: vatBase + (importTax.totalTax ?? 0) + Number(clearing_agent_fee),
-        }
-      } else {
-        taxResult = {
-          subtotalBeforeTax: vatBase,
-          nhil: 0, getfund: 0, covid: 0, vat: 0, totalTax: 0,
-          grandTotal: vatBase + Number(clearing_agent_fee),
-        }
-      }
-    } else {
-      // Standard bill: line items come in tax-inclusive, extract base.
-      // Round each line contribution before accumulating to prevent float noise.
-      const subtotalIncludingTaxes = Math.round((items ?? []).reduce((sum: number, item: any) => {
-        const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
-        const discount = Number(item.discount_amount) || 0
-        return sum + Math.round((lineTotal - discount) * 100) / 100
-      }, 0) * 100) / 100
-
-      if (apply_taxes) {
-        const { baseAmount, taxBreakdown } = calculateBaseFromTotalIncludingTaxes(
-          subtotalIncludingTaxes,
-          true
-        )
-        taxResult = {
-          subtotalBeforeTax: baseAmount,
-          nhil: taxBreakdown.nhil,
-          getfund: taxBreakdown.getfund,
-          covid: taxBreakdown.covid,
-          vat: taxBreakdown.vat,
-          totalTax: taxBreakdown.totalTax,
-          grandTotal: subtotalIncludingTaxes,
-        }
-      } else {
-        taxResult = {
-          subtotalBeforeTax: subtotalIncludingTaxes,
-          nhil: 0, getfund: 0, covid: 0, vat: 0, totalTax: 0,
-          grandTotal: subtotalIncludingTaxes,
-        }
-      }
-    }
-
-    // Server-authoritative WHT: calculate on the pre-tax contract value, never
-    // on VAT/NHIL/GETFund. The client-supplied amount is not trusted.
-    const whtCode = apply_wht ? wht_rate_code || null : null
-    const knownWhtRate = whtCode ? getWHTRate(whtCode) : undefined
-    const effectiveWhtRate = apply_wht
-      ? knownWhtRate?.rate ?? (Number(wht_rate) || 0)
-      : 0
-    const whtBaseAmount = Number(taxResult.subtotalBeforeTax) || 0
-    const whtBaseGhs =
-      isFxBill && parsedFxRate
-        ? whtBaseAmount * parsedFxRate
-        : whtBaseAmount
-    const whtCalculation =
-      apply_wht && effectiveWhtRate > 0
-        ? calculateWHTForRate({
-            baseAmount: whtBaseAmount,
-            rate: effectiveWhtRate,
-            code: whtCode,
-            baseAmountGhs: whtBaseGhs,
-          })
-        : { whtAmount: 0, thresholdMet: true }
-
-    // The GHS 2,000 resident-contract threshold is informational only. The
-    // tenant may apply WHT to any document, including below the threshold.
-
     // Petroleum lines: load approved configuration and calculate the levy
     // breakdown server-side. Client-supplied rates/statuses are never trusted.
     const petroleumByIndex = new Map<number, PetroleumLevyResult>()
@@ -378,6 +287,112 @@ export async function POST(request: NextRequest) {
     const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
       (result) => !isPetroleumLevyResolved(result.status)
     )
+
+    // Separately charged levies are added once to the payable. Included levies
+    // are already inside the supplier price and must never be added again.
+    const levyAdditionByIndex = new Map<number, number>()
+    for (const [index, result] of petroleumByIndex) {
+      if (result.treatment === "separate" && result.payable_levy_total != null) {
+        levyAdditionByIndex.set(index, Number(result.payable_levy_total) || 0)
+      }
+    }
+    const totalLevyAddition =
+      Math.round(
+        Array.from(levyAdditionByIndex.values()).reduce((sum, value) => sum + value, 0) * 100
+      ) / 100
+
+    // Calculate totals using Ghana Tax Engine
+    let taxResult
+
+    if (bill_type === "import") {
+      // Import bill: VAT/NHIL/GETFund applied ON TOP of the VAT base
+      // VAT base = CIF + import duty + all port levies
+      // The user enters CIF-inclusive total; taxes are added on top by ICUMS
+      // Round the sum explicitly — Number() parsing + addition can produce
+      // floating-point noise (e.g. 150.07000000000002) which would taint the tax calc.
+      const vatBase = Math.round((
+        Number(cif_value) + Number(import_duty_amount)
+        + Number(ecowas_levy) + Number(au_levy)
+        + Number(exim_levy) + Number(sil_levy) + Number(examination_fee)
+      ) * 100) / 100
+
+      if (apply_taxes) {
+        // For imports, taxes are applied ON TOP (exclusive), not extracted from total
+        const importTax = calculateGhanaTaxesFromLineItems([{ quantity: 1, unit_price: vatBase }])
+        taxResult = {
+          subtotalBeforeTax: vatBase,
+          nhil: importTax.nhil ?? 0,
+          getfund: importTax.getfund ?? 0,
+          covid: 0,
+          vat: importTax.vat ?? 0,
+          totalTax: importTax.totalTax ?? 0,
+          grandTotal: vatBase + (importTax.totalTax ?? 0) + Number(clearing_agent_fee),
+        }
+      } else {
+        taxResult = {
+          subtotalBeforeTax: vatBase,
+          nhil: 0, getfund: 0, covid: 0, vat: 0, totalTax: 0,
+          grandTotal: vatBase + Number(clearing_agent_fee),
+        }
+      }
+    } else {
+      // Standard bill: line items are tax-inclusive for the taxable pool.
+      // Separately charged petroleum levies sit outside that pool and are
+      // added once after tax, so VAT is never charged on the levy amounts.
+      const taxablePool = Math.round((items ?? []).reduce((sum: number, item: any) => {
+        const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
+        const discount = Number(item.discount_amount) || 0
+        return sum + Math.round((lineTotal - discount) * 100) / 100
+      }, 0) * 100) / 100
+
+      if (apply_taxes) {
+        const { baseAmount, taxBreakdown } = calculateBaseFromTotalIncludingTaxes(
+          taxablePool,
+          true
+        )
+        taxResult = {
+          subtotalBeforeTax: Math.round((baseAmount + totalLevyAddition) * 100) / 100,
+          nhil: taxBreakdown.nhil,
+          getfund: taxBreakdown.getfund,
+          covid: taxBreakdown.covid,
+          vat: taxBreakdown.vat,
+          totalTax: taxBreakdown.totalTax,
+          grandTotal: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
+        }
+      } else {
+        taxResult = {
+          subtotalBeforeTax: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
+          nhil: 0, getfund: 0, covid: 0, vat: 0, totalTax: 0,
+          grandTotal: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
+        }
+      }
+    }
+
+    // Server-authoritative WHT: calculate on the pre-tax contract value, never
+    // on VAT/NHIL/GETFund. The client-supplied amount is not trusted.
+    const whtCode = apply_wht ? wht_rate_code || null : null
+    const knownWhtRate = whtCode ? getWHTRate(whtCode) : undefined
+    const effectiveWhtRate = apply_wht
+      ? knownWhtRate?.rate ?? (Number(wht_rate) || 0)
+      : 0
+    const whtBaseAmount = Number(taxResult.subtotalBeforeTax) || 0
+    const whtBaseGhs =
+      isFxBill && parsedFxRate
+        ? whtBaseAmount * parsedFxRate
+        : whtBaseAmount
+    const whtCalculation =
+      apply_wht && effectiveWhtRate > 0
+        ? calculateWHTForRate({
+            baseAmount: whtBaseAmount,
+            rate: effectiveWhtRate,
+            code: whtCode,
+            baseAmountGhs: whtBaseGhs,
+          })
+        : { whtAmount: 0, thresholdMet: true }
+
+    // The GHS 2,000 resident-contract threshold is informational only. The
+    // tenant may apply WHT to any document, including below the threshold.
+
 
     // A retried submission must not create a second payable for the same
     // supplier invoice. Match the supplier + bill number when possible. This
@@ -472,6 +487,16 @@ export async function POST(request: NextRequest) {
       .single()
 
     if (billError) {
+      if ((billError as { code?: string }).code === "23505") {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "A bill with this number already exists for this supplier.",
+            code: "DUPLICATE_BILL",
+          },
+          { status: 409 }
+        )
+      }
       console.error("Error creating bill:", billError)
       return NextResponse.json(
         { 
@@ -547,7 +572,8 @@ export async function POST(request: NextRequest) {
           discount_amount: Number(item.discount_amount) || 0,
           line_subtotal:
             (Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
-            (Number(item.discount_amount) || 0),
+            (Number(item.discount_amount) || 0) +
+            (levyAdditionByIndex.get(index) || 0),
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
           ...(levied ? toPetroleumBillItemColumns(levied) : {}),

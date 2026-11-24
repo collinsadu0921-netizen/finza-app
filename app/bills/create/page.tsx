@@ -38,6 +38,7 @@ type LineItem = {
   petroleum_levy_treatment: "included" | "separate"
   petroleum_supplier_amounts: Record<string, string>
   petroleum_calculation_status?: string | null
+  petroleum_levy_payable_total?: string | null
 }
 
 const round2 = (value: number): number => Math.round((value || 0) * 100) / 100
@@ -559,39 +560,44 @@ export default function CreateBillPage() {
   }
 
   // Calculate totals
-  // For bills, line items represent amounts that INCLUDE taxes (like expenses)
-  const subtotalIncludingTaxes = items.reduce((sum, item) => {
+  // Taxable lines are tax-inclusive; separately charged petroleum levies are
+  // added once after tax and never enter the VAT pool.
+  const taxablePool = items.reduce((sum, item) => {
     const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
     const discount = getDiscountAmount(item)
     return sum + lineTotal - discount
   }, 0)
+  const totalLevyAddition = items.reduce(
+    (sum, item) => sum + (Number(item.petroleum_levy_payable_total) || 0),
+    0
+  )
   const totalDiscount = items.reduce((sum, item) => sum + getDiscountAmount(item), 0)
 
   const taxResult = applyTaxes
     ? (() => {
-        // Reverse-calculate: total includes taxes, so extract base amount
+        // Reverse-calculate: taxable pool includes taxes, so extract base amount
         const { baseAmount, taxBreakdown } = calculateBaseFromTotalIncludingTaxes(
-          subtotalIncludingTaxes,
+          taxablePool,
           true
         )
         return {
-          subtotalBeforeTax: baseAmount,
+          subtotalBeforeTax: baseAmount + totalLevyAddition,
           nhil: taxBreakdown.nhil,
           getfund: taxBreakdown.getfund,
           covid: taxBreakdown.covid,
           vat: taxBreakdown.vat,
           totalTax: taxBreakdown.totalTax,
-          grandTotal: subtotalIncludingTaxes, // Total stays the same (includes taxes)
+          grandTotal: taxablePool + totalLevyAddition,
         }
       })()
     : {
-        subtotalBeforeTax: subtotalIncludingTaxes,
+        subtotalBeforeTax: taxablePool + totalLevyAddition,
         nhil: 0,
         getfund: 0,
         covid: 0,
         vat: 0,
         totalTax: 0,
-        grandTotal: subtotalIncludingTaxes,
+        grandTotal: taxablePool + totalLevyAddition,
       }
 
   const currency = fxEnabled && fxCurrencyCode
@@ -1589,17 +1595,23 @@ export default function CreateBillPage() {
                             }}
                             onPreview={(preview) => {
                               const status = preview?.status ?? null
+                              const payable = preview?.payable_levy_total ?? null
                               setItems((prev) => {
                                 const current = prev.find((entry) => entry.id === item.id)
                                 if (
                                   !current ||
-                                  current.petroleum_calculation_status === status
+                                  (current.petroleum_calculation_status === status &&
+                                    (current.petroleum_levy_payable_total ?? null) === payable)
                                 ) {
                                   return prev
                                 }
                                 return prev.map((entry) =>
                                   entry.id === item.id
-                                    ? { ...entry, petroleum_calculation_status: status }
+                                    ? {
+                                        ...entry,
+                                        petroleum_calculation_status: status,
+                                        petroleum_levy_payable_total: payable,
+                                      }
                                     : entry
                                 )
                               })
