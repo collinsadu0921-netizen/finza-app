@@ -10,6 +10,12 @@ import {
 import { getCurrencySymbol } from "@/lib/currency"
 import { resolveMaterialInventoryAccount } from "@/lib/bills/resolveMaterialInventoryAccount"
 import { resolveBillSupplierLink } from "@/lib/bills/resolveBillSupplierLink"
+import {
+  calculateSupplierBillPetroleumLine,
+  isPetroleumLevyResolved,
+  toPetroleumBillItemColumns,
+  type PetroleumLevyResult,
+} from "@/lib/bills/petroleumLevy"
 
 type HeaderDiscountRejection = {
   error: string
@@ -157,7 +163,7 @@ export async function PUT(
 
     const { data: existingBill, error: billLookupError } = await supabase
       .from("bills")
-      .select("id, status, total, currency_code, fx_rate, business_id")
+      .select("id, status, total, currency_code, fx_rate, business_id, issue_date")
       .eq("id", billId)
       .is("deleted_at", null)
       .maybeSingle()
@@ -242,6 +248,119 @@ export async function PUT(
     }
 
     const isImportBill = bill_type === "import"
+
+    // Petroleum lines: recompute the levy breakdown from approved server-side
+    // configuration whenever a draft bill's lines are replaced.
+    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    if (!isImportBill && Array.isArray(items) && items.length > 0) {
+      const effectiveDate = String(issue_date ?? existingBill.issue_date ?? "")
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index] as Record<string, unknown>
+        const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
+        if (!petroleumProductId) continue
+        const lineTotal =
+          Math.round(
+            ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+              (Number(item.discount_amount) || 0)) *
+              100
+          ) / 100
+        const levied = await calculateSupplierBillPetroleumLine(
+          supabase,
+          billBusinessId,
+          {
+            productId: petroleumProductId,
+            quantity: item.qty as string | number,
+            transactionDate: effectiveDate,
+            treatment:
+              item.petroleum_levy_treatment === "separate" ? "separate" : "included",
+            supplierAmounts: Array.isArray(item.petroleum_supplier_amounts)
+              ? (item.petroleum_supplier_amounts as Array<{
+                  component_code: string
+                  amount: string | number
+                }>)
+              : null,
+            lineTotal,
+          }
+        )
+        if (!levied.ok) {
+          return NextResponse.json(
+            { error: levied.error, code: levied.code, item_index: index },
+            { status: levied.status }
+          )
+        }
+        petroleumByIndex.set(index, levied.value)
+      }
+    }
+
+    const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
+      (result) => !isPetroleumLevyResolved(result.status)
+    )
+
+    if (status !== undefined && status !== "draft" && petroleumUnresolved) {
+      return NextResponse.json(
+        {
+          error:
+            "This bill has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
+          code: "PETROLEUM_LEVY_UNRESOLVED",
+          petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
+            (result) => result.issues
+          ),
+        },
+        { status: 422 }
+      )
+    }
+
+    // Opening a draft without resubmitting lines must still respect a levy
+    // that was unresolved when the lines were last saved (DB trigger is the
+    // final backstop).
+    if (status !== undefined && status !== "draft" && items === undefined) {
+      const { data: unresolvedLines } = await supabase
+        .from("bill_items")
+        .select("id, petroleum_calculation_status")
+        .eq("bill_id", billId)
+        .not("petroleum_product_id", "is", null)
+      const unresolved = (unresolvedLines ?? []).some(
+        (row: { petroleum_calculation_status?: string | null }) =>
+          !isPetroleumLevyResolved(row.petroleum_calculation_status)
+      )
+      if (unresolved) {
+        return NextResponse.json(
+          {
+            error:
+              "This bill has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
+            code: "PETROLEUM_LEVY_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
+    }
+
+    // A date change without resubmitting lines would leave a breakdown tied to
+    // the old business date. Require the lines to be resubmitted so the levy
+    // calculation is recomputed for the new date.
+    if (
+      issue_date !== undefined &&
+      existingBill.issue_date != null &&
+      String(issue_date) !== String(existingBill.issue_date) &&
+      items === undefined
+    ) {
+      const { data: petroleumLines } = await supabase
+        .from("bill_items")
+        .select("id")
+        .eq("bill_id", billId)
+        .not("petroleum_product_id", "is", null)
+        .limit(1)
+      if ((petroleumLines ?? []).length > 0) {
+        return NextResponse.json(
+          {
+            error:
+              "Changing the bill date requires resubmitting the petroleum lines so the levy calculation can be recalculated.",
+            code: "PETROLEUM_RECALC_REQUIRED",
+          },
+          { status: 422 }
+        )
+      }
+    }
 
     if (isImportBill) {
       // ── Import bill: forward-calculate taxes on the VAT base ──────────────
@@ -382,7 +501,12 @@ export async function PUT(
     if (issue_date        !== undefined) updateData.issue_date     = issue_date
     if (due_date          !== undefined) updateData.due_date       = due_date || null
     if (notes             !== undefined) updateData.notes          = notes?.trim() || null
-    if (status            !== undefined) updateData.status         = status
+    if (status !== undefined) {
+      const replacingLines = !isImportBill && Array.isArray(items) && items.length > 0
+      // When lines are replaced, apply the status after the new lines exist so
+      // the DB petroleum guard inspects the new calculation, not the old one.
+      if (!replacingLines) updateData.status = status
+    }
     if (attachment_path   !== undefined) updateData.attachment_path = attachment_path || null
 
     const touchFx =
@@ -446,7 +570,7 @@ export async function PUT(
           : null
     }
 
-    const { data: bill, error } = await supabase
+    let { data: bill, error } = await supabase
       .from("bills")
       .update(updateData)
       .eq("id", billId)
@@ -493,11 +617,12 @@ export async function PUT(
       }
 
       // bill_items.account_id → chart_of_accounts(id). Materials store CoA 1450.
-      const billItems = items.map((item: any) => {
+      const billItems = items.map((item: any, index: number) => {
         const mid =
           item.material_id != null && String(item.material_id).trim() !== ""
             ? String(item.material_id).trim()
             : null
+        const levied = petroleumByIndex.get(index)
         return {
           bill_id: billId,
           description: item.description || "",
@@ -509,10 +634,44 @@ export async function PUT(
             (Number(item.discount_amount) || 0),
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
+          ...(levied ? toPetroleumBillItemColumns(levied) : {}),
         }
       })
 
-      await supabase.from("bill_items").insert(billItems)
+      const { error: levyItemsError } = await supabase
+        .from("bill_items")
+        .insert(billItems)
+      if (levyItemsError) {
+        console.error("Error replacing bill items:", levyItemsError)
+        return NextResponse.json(
+          { error: levyItemsError.message || "Failed to replace bill lines." },
+          { status: 500 }
+        )
+      }
+    }
+
+    // Apply a requested status only after the new petroleum lines are stored.
+    const replacingLines = !isImportBill && Array.isArray(items) && items.length > 0
+    if (replacingLines && status !== undefined && status !== existingBill.status) {
+      const { data: statusBill, error: statusError } = await supabase
+        .from("bills")
+        .update({ status })
+        .eq("id", billId)
+        .select()
+        .single()
+      if (statusError) {
+        const unresolved = /PETROLEUM_LEVY_UNRESOLVED/.test(statusError.message)
+        return NextResponse.json(
+          {
+            error: unresolved
+              ? "This bill has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved."
+              : statusError.message,
+            ...(unresolved ? { code: "PETROLEUM_LEVY_UNRESOLVED" } : {}),
+          },
+          { status: unresolved ? 422 : 500 }
+        )
+      }
+      bill = statusBill
     }
 
     // Log audit entry

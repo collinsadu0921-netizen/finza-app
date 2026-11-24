@@ -13,6 +13,10 @@ import {
   hydrateBillSupplierSelection,
 } from "@/lib/bills/resolveBillSupplierLink"
 import BillSupplierSelector from "@/components/bills/BillSupplierSelector"
+import PetroleumLevyPanel, {
+  isPetroleumLevyResolvedClient,
+  type PetroleumProductOption,
+} from "@/components/bills/PetroleumLevyPanel"
 
 type LineItem = {
   id: string
@@ -25,6 +29,10 @@ type LineItem = {
   discount_amount: number
   _rawDiscount?: string
   material_id: string | null
+  petroleum_product_id: string | null
+  petroleum_levy_treatment: "included" | "separate"
+  petroleum_supplier_amounts: Record<string, string>
+  petroleum_calculation_status?: string | null
 }
 
 const round2 = (value: number): number => Math.round((value || 0) * 100) / 100
@@ -101,6 +109,7 @@ function EditBillPageContent() {
   const [landedCostAccount, setLandedCostAccount] = useState("5200")
   const [importLeviesManual, setImportLeviesManual] = useState(false)
   const [materials, setMaterials] = useState<Material[]>([])
+  const [petroleumProducts, setPetroleumProducts] = useState<PetroleumProductOption[]>([])
   const [importInventoryEnabled, setImportInventoryEnabled] = useState(false)
   const [importMaterialId, setImportMaterialId] = useState("")
   const [importQuantity, setImportQuantity] = useState("1")
@@ -117,6 +126,23 @@ function EditBillPageContent() {
       })
       .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (!businessId) return
+    let cancelled = false
+    fetch(`/api/bills/petroleum-products?business_id=${encodeURIComponent(businessId)}`)
+      .then((response) => response.json())
+      .then((data) => {
+        if (cancelled) return
+        setPetroleumProducts(Array.isArray(data.products) ? data.products : [])
+      })
+      .catch(() => {
+        if (!cancelled) setPetroleumProducts([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [businessId])
 
   const handleSupplierSelect = (
     supplierId: string,
@@ -198,16 +224,34 @@ function EditBillPageContent() {
         // Standard bill — load line items
         if (data.items && data.items.length > 0) {
           setItems(
-            data.items.map((item: any) => ({
-              id: item.id || Date.now().toString() + Math.random(),
-              description: item.description || "",
-              qty: Number(item.qty) || 0,
-              unit_price: Number(item.unit_price) || 0,
-              discount_type: "amount",
-              discount_value: Number(item.discount_amount) || 0,
-              discount_amount: Number(item.discount_amount) || 0,
-              material_id: item.material_id || null,
-            }))
+            data.items.map((item: any) => {
+              const supplierAmounts: Record<string, string> = {}
+              for (const component of Array.isArray(item.petroleum_levies)
+                ? item.petroleum_levies
+                : []) {
+                if (component?.supplier_reported_amount != null) {
+                  supplierAmounts[component.component_code] = String(
+                    component.supplier_reported_amount
+                  )
+                }
+              }
+              return {
+                id: item.id || Date.now().toString() + Math.random(),
+                description: item.description || "",
+                qty: Number(item.qty) || 0,
+                unit_price: Number(item.unit_price) || 0,
+                discount_type: "amount",
+                discount_value: Number(item.discount_amount) || 0,
+                discount_amount: Number(item.discount_amount) || 0,
+                material_id: item.material_id || null,
+                petroleum_product_id: item.petroleum_product_id || null,
+                petroleum_levy_treatment:
+                  item.petroleum_levy_treatment === "separate" ? "separate" : "included",
+                petroleum_supplier_amounts: supplierAmounts,
+                petroleum_calculation_status:
+                  item.petroleum_calculation_status ?? null,
+              }
+            })
           )
         } else {
           setItems([
@@ -220,6 +264,10 @@ function EditBillPageContent() {
               discount_value: 0,
               discount_amount: 0,
               material_id: null,
+              petroleum_product_id: null,
+              petroleum_levy_treatment: "included",
+              petroleum_supplier_amounts: {},
+              petroleum_calculation_status: null,
             },
           ])
         }
@@ -283,6 +331,10 @@ function EditBillPageContent() {
         discount_value: 0,
         discount_amount: 0,
         material_id: null,
+        petroleum_product_id: null,
+        petroleum_levy_treatment: "included",
+        petroleum_supplier_amounts: {},
+        petroleum_calculation_status: null,
       },
     ])
   }
@@ -414,6 +466,19 @@ function EditBillPageContent() {
         setError("Please add at least one item")
         return
       }
+      if (status !== "draft") {
+        const unresolved = items.find(
+          (item) =>
+            item.petroleum_product_id &&
+            !isPetroleumLevyResolvedClient(item.petroleum_calculation_status)
+        )
+        if (unresolved) {
+          setError(
+            "A petroleum levy line is not verified. Keep the bill in draft until the statutory configuration is resolved."
+          )
+          return
+        }
+      }
     }
 
     try {
@@ -466,6 +531,11 @@ function EditBillPageContent() {
           unit_price: item.unit_price,
           discount_amount: getDiscountAmount(item),
           material_id: item.material_id || null,
+          petroleum_product_id: item.petroleum_product_id || null,
+          petroleum_levy_treatment: item.petroleum_levy_treatment,
+          petroleum_supplier_amounts: Object.entries(item.petroleum_supplier_amounts)
+            .filter(([, amount]) => String(amount).trim() !== "")
+            .map(([component_code, amount]) => ({ component_code, amount })),
         }))
       }
 
@@ -1156,6 +1226,64 @@ function EditBillPageContent() {
                           </button>
                         </div>
                         </div>
+                        {!isImportBill && petroleumProducts.length > 0 && (
+                          <PetroleumLevyPanel
+                            businessId={businessId}
+                            products={petroleumProducts}
+                            transactionDate={issueDate}
+                            quantity={Number(item.qty) || 0}
+                            lineTotal={
+                              Math.round(
+                                ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+                                  getDiscountAmount(item)) *
+                                  100
+                              ) / 100
+                            }
+                            value={{
+                              product_id: item.petroleum_product_id,
+                              treatment: item.petroleum_levy_treatment,
+                              supplier_amounts: item.petroleum_supplier_amounts,
+                            }}
+                            currencySymbol={docCurrencyDisplay}
+                            onChange={(next, product) => {
+                              setItems((prev) =>
+                                prev.map((entry) =>
+                                  entry.id === item.id
+                                    ? {
+                                        ...entry,
+                                        petroleum_product_id: next.product_id,
+                                        petroleum_levy_treatment: next.treatment,
+                                        petroleum_supplier_amounts: next.supplier_amounts,
+                                        description:
+                                          next.product_id &&
+                                          product &&
+                                          !entry.description.trim()
+                                            ? product.name
+                                            : entry.description,
+                                      }
+                                    : entry
+                                )
+                              )
+                            }}
+                            onPreview={(preview) => {
+                              const status = preview?.status ?? null
+                              setItems((prev) => {
+                                const current = prev.find((entry) => entry.id === item.id)
+                                if (
+                                  !current ||
+                                  current.petroleum_calculation_status === status
+                                ) {
+                                  return prev
+                                }
+                                return prev.map((entry) =>
+                                  entry.id === item.id
+                                    ? { ...entry, petroleum_calculation_status: status }
+                                    : entry
+                                )
+                              })
+                            }}
+                          />
+                        )}
                         {materials.length > 0 && (
                           <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-600">
                             {item.material_id ? (

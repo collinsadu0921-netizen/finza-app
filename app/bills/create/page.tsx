@@ -17,6 +17,11 @@ import {
 import { readApiJson } from "@/lib/readApiJson"
 import { hasMeaningfulReceiptSuggestions, scanErrorMessage, useReceiptScanner } from "@/lib/ocr/useReceiptScanner"
 import BillSupplierSelector from "@/components/bills/BillSupplierSelector"
+import PetroleumLevyPanel, {
+  isPetroleumLevyResolvedClient,
+  type PetroleumLineValue,
+  type PetroleumProductOption,
+} from "@/components/bills/PetroleumLevyPanel"
 
 type LineItem = {
   id: string
@@ -29,6 +34,10 @@ type LineItem = {
   discount_amount: number
   _rawDiscount?: string
   material_id: string | null
+  petroleum_product_id: string | null
+  petroleum_levy_treatment: "included" | "separate"
+  petroleum_supplier_amounts: Record<string, string>
+  petroleum_calculation_status?: string | null
 }
 
 const round2 = (value: number): number => Math.round((value || 0) * 100) / 100
@@ -74,9 +83,14 @@ export default function CreateBillPage() {
       discount_value: 0,
       discount_amount: 0,
       material_id: null,
+      petroleum_product_id: null,
+      petroleum_levy_treatment: "included",
+      petroleum_supplier_amounts: {},
+      petroleum_calculation_status: null,
     },
   ])
   const [materials, setMaterials] = useState<Material[]>([])
+  const [petroleumProducts, setPetroleumProducts] = useState<PetroleumProductOption[]>([])
   const [selectedSupplierId, setSelectedSupplierId] = useState("")
   const [applyTaxes, setApplyTaxes] = useState(true)
   const [applyWHT, setApplyWHT] = useState(false)
@@ -142,6 +156,23 @@ export default function CreateBillPage() {
       .then((d) => { if (d.materials) setMaterials(d.materials) })
       .catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (!businessId) return
+    let cancelled = false
+    fetch(`/api/bills/petroleum-products?business_id=${encodeURIComponent(businessId)}`)
+      .then((response) => response.json())
+      .then((data) => {
+        if (cancelled) return
+        setPetroleumProducts(Array.isArray(data.products) ? data.products : [])
+      })
+      .catch(() => {
+        if (!cancelled) setPetroleumProducts([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [businessId])
 
   useEffect(() => {
     const dsn = searchParams.get("draft_supplier_name")
@@ -243,6 +274,10 @@ export default function CreateBillPage() {
             discount_value: 0,
             discount_amount: 0,
             material_id: null,
+            petroleum_product_id: null,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: {},
+            petroleum_calculation_status: null,
           },
         ])
         next.subtotal = true
@@ -311,6 +346,10 @@ export default function CreateBillPage() {
         discount_value: 0,
         discount_amount: 0,
         material_id: null,
+        petroleum_product_id: null,
+        petroleum_levy_treatment: "included",
+        petroleum_supplier_amounts: {},
+        petroleum_calculation_status: null,
       },
     ])
   }
@@ -503,6 +542,10 @@ export default function CreateBillPage() {
             discount_value: 0,
             discount_amount: 0,
             material_id: null,
+            petroleum_product_id: null,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: {},
+            petroleum_calculation_status: null,
           },
         ])
         next.subtotal = true
@@ -648,6 +691,19 @@ export default function CreateBillPage() {
           return
         }
       }
+      if (status === "open") {
+        const unresolved = items.find(
+          (item) =>
+            item.petroleum_product_id &&
+            !isPetroleumLevyResolvedClient(item.petroleum_calculation_status)
+        )
+        if (unresolved) {
+          setError(
+            "A petroleum levy line is not verified. Save the bill as a draft until the statutory configuration is resolved."
+          )
+          return
+        }
+      }
     }
 
     if (fxEnabled && fxCurrencyCode && (!fxRate || parseFloat(fxRate) <= 0)) {
@@ -712,6 +768,11 @@ export default function CreateBillPage() {
               unit_price: item.unit_price,
               discount_amount: getDiscountAmount(item),
               material_id: item.material_id || null,
+              petroleum_product_id: item.petroleum_product_id || null,
+              petroleum_levy_treatment: item.petroleum_levy_treatment,
+              petroleum_supplier_amounts: Object.entries(item.petroleum_supplier_amounts)
+                .filter(([, amount]) => String(amount).trim() !== "")
+                .map(([component_code, amount]) => ({ component_code, amount })),
             })),
           }),
         }),
@@ -1487,6 +1548,64 @@ export default function CreateBillPage() {
                             </button>
                           </div>
                         </div>
+                        {!isImportBill && petroleumProducts.length > 0 && (
+                          <PetroleumLevyPanel
+                            businessId={businessId}
+                            products={petroleumProducts}
+                            transactionDate={issueDate}
+                            quantity={Number(item.qty) || 0}
+                            lineTotal={
+                              Math.round(
+                                ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+                                  getDiscountAmount(item)) *
+                                  100
+                              ) / 100
+                            }
+                            value={{
+                              product_id: item.petroleum_product_id,
+                              treatment: item.petroleum_levy_treatment,
+                              supplier_amounts: item.petroleum_supplier_amounts,
+                            }}
+                            currencySymbol={displaySymbol}
+                            onChange={(next, product) => {
+                              setItems((prev) =>
+                                prev.map((entry) =>
+                                  entry.id === item.id
+                                    ? {
+                                        ...entry,
+                                        petroleum_product_id: next.product_id,
+                                        petroleum_levy_treatment: next.treatment,
+                                        petroleum_supplier_amounts: next.supplier_amounts,
+                                        description:
+                                          next.product_id &&
+                                          product &&
+                                          !entry.description.trim()
+                                            ? product.name
+                                            : entry.description,
+                                      }
+                                    : entry
+                                )
+                              )
+                            }}
+                            onPreview={(preview) => {
+                              const status = preview?.status ?? null
+                              setItems((prev) => {
+                                const current = prev.find((entry) => entry.id === item.id)
+                                if (
+                                  !current ||
+                                  current.petroleum_calculation_status === status
+                                ) {
+                                  return prev
+                                }
+                                return prev.map((entry) =>
+                                  entry.id === item.id
+                                    ? { ...entry, petroleum_calculation_status: status }
+                                    : entry
+                                )
+                              })
+                            }}
+                          />
+                        )}
                         {/* Per-line inventory toggle (only shown if business has materials) */}
                         {materials.length > 0 && (
                           <div className="mt-3 pt-3 border-t border-slate-100">

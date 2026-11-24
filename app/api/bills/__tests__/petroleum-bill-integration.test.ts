@@ -1,0 +1,452 @@
+/**
+ * Stage 13 — Supplier Bill petroleum levy integration.
+ *
+ * The adapter itself is covered by lib/bills/__tests__/petroleumLevy.test.ts.
+ * These tests verify route integration: server-authoritative persistence,
+ * draft preservation for unresolved levies, unchanged totals for ordinary
+ * bills, and duplicate-submission protection.
+ */
+
+import { describe, it, expect, jest, beforeEach } from "@jest/globals"
+import { POST } from "../create/route"
+import { PUT } from "../[id]/route"
+import { NextRequest } from "next/server"
+
+jest.mock("@vercel/functions", () => ({
+  waitUntil: jest.fn((p: Promise<unknown>) => p),
+}))
+jest.mock("@/lib/supabaseServer", () => ({
+  createSupabaseServerClient: jest.fn(),
+}))
+jest.mock("@/lib/userRoles", () => ({
+  getUserRole: jest.fn(),
+}))
+jest.mock("@/lib/auditLog", () => ({
+  createAuditLog: jest.fn(() => Promise.resolve()),
+}))
+jest.mock("@/lib/server/fireAfterAccountingPost", () => ({
+  fireAfterAccountingPost: jest.fn(),
+}))
+jest.mock("@/lib/documents/incomingDocumentsService", () => ({
+  getIncomingDocumentForBusiness: jest.fn(),
+  linkIncomingDocumentToEntity: jest.fn(),
+}))
+jest.mock("@/lib/serviceWorkspace/enforceServiceIndustryMinTier", () => ({
+  enforceServiceIndustryMinTierWrite: jest.fn(() => Promise.resolve(null)),
+}))
+jest.mock("@/lib/serviceWorkspace/enforceServiceWorkspaceAccess", () => ({
+  enforceServiceWorkspaceAccess: jest.fn(() => Promise.resolve(null)),
+  enforceServiceWorkspaceWriteAccess: jest.fn(() => Promise.resolve(null)),
+}))
+jest.mock("@/lib/bills/resolveBillSupplierLink", () => ({
+  resolveBillSupplierLink: jest.fn(() =>
+    Promise.resolve({ ok: true, supplier_id: null, name: null, phone: null, email: null })
+  ),
+}))
+jest.mock("@/lib/bills/resolveMaterialInventoryAccount", () => ({
+  resolveMaterialInventoryAccount: jest.fn(),
+}))
+jest.mock("@/lib/bills/petroleumLevy", () => {
+  const actual = jest.requireActual("@/lib/bills/petroleumLevy") as Record<string, unknown>
+  return {
+    ...actual,
+    calculateSupplierBillPetroleumLine: jest.fn(),
+  }
+})
+
+import { createSupabaseServerClient } from "@/lib/supabaseServer"
+import { getUserRole } from "@/lib/userRoles"
+import { calculateSupplierBillPetroleumLine } from "@/lib/bills/petroleumLevy"
+
+const BUSINESS_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+const BILL_ID = "bill5555-5555-4555-8555-555555555555"
+const PRODUCT_ID = "product-ago"
+
+type InsertCapture = { table: string; payload: Record<string, unknown> | Record<string, unknown>[] }
+
+function chainable(overrides: Record<string, unknown> = {}) {
+  const builder: Record<string, any> = {}
+  builder.select = jest.fn(() => builder)
+  builder.eq = jest.fn(() => builder)
+  builder.is = jest.fn(() => builder)
+  builder.not = jest.fn(() => builder)
+  builder.order = jest.fn(() => builder)
+  builder.limit = jest.fn(() => builder)
+  builder.maybeSingle = jest.fn(() => Promise.resolve({ data: null, error: null }))
+  builder.single = jest.fn(() => Promise.resolve({ data: null, error: null }))
+  builder.insert = jest.fn(() => builder)
+  builder.update = jest.fn(() => builder)
+  builder.delete = jest.fn(() => builder)
+  return Object.assign(builder, overrides)
+}
+
+function petroleumResult(status: "ready" | "legal_confirmation_required") {
+  const resolved = status === "ready"
+  return {
+    ok: true as const,
+    value: {
+      product_id: PRODUCT_ID,
+      product_code: "AGO",
+      product_name: "Diesel",
+      unit: "litres",
+      quantity: "1000.000000",
+      transaction_date: "2026-11-24",
+      treatment: "included" as const,
+      status,
+      components: [
+        {
+          component_code: "ESSDRL",
+          component_name: "ESSDRL",
+          classification: "statutory_levy",
+          applicability_status: resolved ? ("required" as const) : ("unverified" as const),
+          applicability_id: "app-ess",
+          rule_id: resolved ? "rule-ess" : null,
+          rule_version: resolved ? 1 : null,
+          calculation_basis: "per_unit_fixed",
+          basis_unit: "litres",
+          fixed_amount: resolved ? "1.93" : null,
+          rate_percent: null,
+          quantity: "1000.000000",
+          unit: "litres",
+          calculated_amount: resolved ? "1930.00" : null,
+          supplier_reported_amount: null,
+          difference: null,
+          status: resolved ? ("ready" as const) : ("legal_confirmation_required" as const),
+          issues: resolved ? [] : ["Legal applicability is unverified"],
+          source_reference: null,
+        },
+      ],
+      calculated_total: resolved ? "1930.00" : null,
+      supplier_reported_total: null,
+      difference_total: null,
+      issues: resolved ? [] : ["Legal applicability is unverified"],
+      config_fingerprint: "a".repeat(64),
+    },
+  }
+}
+
+function installSupabase(options: {
+  duplicate?: boolean
+  existingStatus?: string
+  existingUnresolvedLine?: boolean
+  inserts: InsertCapture[]
+  openUpdates: number[]
+}) {
+  const billsTable = () => {
+    const billRow = {
+      id: BILL_ID,
+      business_id: BUSINESS_ID,
+      status: options.existingStatus ?? "draft",
+      total: 1000,
+      currency_code: null,
+      fx_rate: null,
+      issue_date: "2026-11-24",
+    }
+    return chainable({
+      maybeSingle: jest.fn(() =>
+        Promise.resolve({
+          data:
+            options.duplicate || options.existingStatus
+              ? {
+                  id: BILL_ID,
+                  business_id: BUSINESS_ID,
+                  status: options.existingStatus ?? "draft",
+                  total: 1000,
+                  currency_code: null,
+                  fx_rate: null,
+                  issue_date: "2026-11-24",
+                }
+              : null,
+          error: null,
+        })
+      ),
+      single: jest.fn(() => Promise.resolve({ data: { ...billRow, status: "draft" }, error: null })),
+      insert: jest.fn((payload: Record<string, unknown>) => {
+        options.inserts.push({ table: "bills", payload })
+        return chainable({
+          select: jest.fn(() => ({
+            single: jest.fn(() =>
+              Promise.resolve({ data: { id: BILL_ID, status: "draft" }, error: null })
+            ),
+          })),
+        })
+      }),
+      update: jest.fn((payload: Record<string, unknown>) => {
+        options.inserts.push({ table: "bills.update", payload })
+        const updateBuilder: Record<string, any> = chainable()
+        updateBuilder.eq = jest.fn(() => updateBuilder)
+        updateBuilder.select = jest.fn(() => ({
+          single: jest.fn(() =>
+            Promise.resolve({
+              data: { ...billRow, status: payload.status ?? "draft" },
+              error: null,
+            })
+          ),
+        }))
+        return updateBuilder
+      }),
+    })
+  }
+
+  const client = {
+    auth: {
+      getUser: jest.fn(() =>
+        Promise.resolve({ data: { user: { id: "user-1" } }, error: null })
+      ),
+    },
+    from: jest.fn((table: string) => {
+      if (table === "bills") return billsTable()
+      if (table === "bill_items") {
+        return chainable({
+          insert: jest.fn((payload: Record<string, unknown>[]) => {
+            options.inserts.push({ table: "bill_items", payload })
+            return Promise.resolve({ error: null })
+          }),
+          maybeSingle: jest.fn(() =>
+            Promise.resolve({
+              data: options.existingUnresolvedLine
+                ? { id: "line-1", petroleum_calculation_status: "legal_confirmation_required" }
+                : null,
+              error: null,
+            })
+          ),
+          select: jest.fn(() => ({
+            eq: jest.fn(() => ({
+              not: jest.fn(() =>
+                Promise.resolve({
+                  data: options.existingUnresolvedLine
+                    ? [
+                        {
+                          id: "line-1",
+                          petroleum_calculation_status: "legal_confirmation_required",
+                        },
+                      ]
+                    : [],
+                  error: null,
+                })
+              ),
+            })),
+          })),
+        })
+      }
+      if (table === "businesses") {
+        return chainable({
+          single: jest.fn(() =>
+            Promise.resolve({ data: { default_currency: "GHS" }, error: null })
+          ),
+        })
+      }
+      return chainable()
+    }),
+  }
+  ;(createSupabaseServerClient as jest.Mock).mockResolvedValue(client)
+  return client
+}
+
+function request(body: Record<string, unknown>) {
+  return new NextRequest("http://localhost/api/bills", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "content-type": "application/json" },
+  })
+}
+
+const BASE_BODY = {
+  business_id: BUSINESS_ID,
+  supplier_name: "Supplier A",
+  bill_number: "INV-100",
+  issue_date: "2026-11-24",
+  status: "open",
+  apply_taxes: false,
+  items: [
+    {
+      description: "Diesel",
+      qty: 1000,
+      unit_price: 12,
+      discount_amount: 0,
+      petroleum_product_id: PRODUCT_ID,
+      petroleum_levy_treatment: "included",
+      petroleum_supplier_amounts: [],
+    },
+  ],
+}
+
+describe("Stage 13 supplier bill petroleum integration", () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(getUserRole as jest.Mock).mockResolvedValue("owner")
+  })
+
+  it("persists the breakdown and keeps the bill in draft when the levy is unresolved", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue(
+      petroleumResult("legal_confirmation_required")
+    )
+
+    const response = await POST(request(BASE_BODY))
+    const body = await response.json()
+
+    expect(response.status).toBe(201)
+    expect(body.petroleum_unresolved).toBe(true)
+    expect(body.bill.status).toBe("draft")
+
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    expect(Number(billInsert.total)).toBe(12000)
+
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert).toHaveLength(1)
+    expect(itemsInsert[0]).toMatchObject({
+      petroleum_product_id: PRODUCT_ID,
+      petroleum_product_code: "AGO",
+      petroleum_unit: "litres",
+      petroleum_levy_treatment: "included",
+      petroleum_calculation_status: "legal_confirmation_required",
+      petroleum_calculated_total: null,
+    })
+    expect(itemsInsert[0].line_subtotal).toBe(12000)
+    expect(itemsInsert[0].petroleum_config_fingerprint).toHaveLength(64)
+    expect(inserts.some((entry) => entry.table === "bills.update")).toBe(false)
+  })
+
+  it("opens a bill when the levy calculation is verified", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue(petroleumResult("ready"))
+
+    const response = await POST(request(BASE_BODY))
+    const body = await response.json()
+
+    expect(response.status).toBe(201)
+    expect(body.bill.status).toBe("open")
+    const openUpdate = inserts.find((entry) => entry.table === "bills.update")
+    expect(openUpdate?.payload).toMatchObject({ status: "open" })
+  })
+
+  it("leaves ordinary non-petroleum bills unchanged", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const body = {
+      ...BASE_BODY,
+      items: [{ description: "Office rent", qty: 1, unit_price: 500, discount_amount: 0 }],
+    }
+
+    const response = await POST(request(body))
+    expect(response.status).toBe(201)
+    expect(calculateSupplierBillPetroleumLine).not.toHaveBeenCalled()
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0].petroleum_product_id).toBeUndefined()
+    expect(itemsInsert[0].line_subtotal).toBe(500)
+  })
+
+  it("rejects a retried submission for the same supplier invoice", async () => {
+    installSupabase({ duplicate: true, inserts: [], openUpdates: [] })
+    const response = await POST(request(BASE_BODY))
+    expect(response.status).toBe(409)
+    const body = await response.json()
+    expect(body.code).toBe("DUPLICATE_BILL")
+    expect(body.bill_id).toBe(BILL_ID)
+  })
+
+  it("refuses to open a draft whose stored petroleum line is unresolved", async () => {
+    installSupabase({
+      inserts: [],
+      openUpdates: [],
+      existingStatus: "draft",
+      existingUnresolvedLine: true,
+    })
+    const response = await PUT(
+      new NextRequest(`http://localhost/api/bills/${BILL_ID}`, {
+        method: "PUT",
+        body: JSON.stringify({ status: "open" }),
+        headers: { "content-type": "application/json" },
+      }),
+      { params: Promise.resolve({ id: BILL_ID }) }
+    )
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.code).toBe("PETROLEUM_LEVY_UNRESOLVED")
+  })
+
+  it("keeps line-level statuses distinct across multiple fuel lines", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(calculateSupplierBillPetroleumLine as jest.Mock)
+      .mockResolvedValueOnce(petroleumResult("ready"))
+      .mockResolvedValueOnce(petroleumResult("legal_confirmation_required"))
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        items: [
+          { ...BASE_BODY.items[0], description: "Petrol" },
+          { ...BASE_BODY.items[0], description: "Diesel", qty: 500 },
+        ],
+      })
+    )
+    const body = await response.json()
+    expect(response.status).toBe(201)
+    expect(body.petroleum_unresolved).toBe(true)
+
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert).toHaveLength(2)
+    expect(itemsInsert[0].petroleum_calculation_status).toBe("ready")
+    expect(itemsInsert[1].petroleum_calculation_status).toBe("legal_confirmation_required")
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    // Supplier's own line totals (1000×12 + 500×12), unchanged by the levies.
+    expect(Number(billInsert.total)).toBe(18000)
+  })
+
+  it("recalculates a draft when the quantity or date changes", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [], existingStatus: "draft" })
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue(petroleumResult("ready"))
+
+    const response = await PUT(
+      new NextRequest(`http://localhost/api/bills/${BILL_ID}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          issue_date: "2025-10-01",
+          status: "draft",
+          apply_taxes: false,
+          items: [
+            {
+              description: "Diesel",
+              qty: 250,
+              unit_price: 11,
+              discount_amount: 0,
+              petroleum_product_id: PRODUCT_ID,
+              petroleum_levy_treatment: "included",
+              petroleum_supplier_amounts: [],
+            },
+          ],
+        }),
+        headers: { "content-type": "application/json" },
+      }),
+      { params: Promise.resolve({ id: BILL_ID }) }
+    )
+    expect(response.status).toBe(200)
+    expect(calculateSupplierBillPetroleumLine).toHaveBeenCalledWith(
+      expect.anything(),
+      BUSINESS_ID,
+      expect.objectContaining({ quantity: 250, transactionDate: "2025-10-01" })
+    )
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0].line_subtotal).toBe(2750)
+    expect(itemsInsert[0].petroleum_calculation_status).toBe("ready")
+  })
+})

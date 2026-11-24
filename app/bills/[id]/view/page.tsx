@@ -12,6 +12,11 @@ import { formatMoney } from "@/lib/money"
 import { formatWHTRate } from "@/lib/wht"
 import { useServiceFinancialWrite } from "@/components/service/useServiceFinancialWrite"
 import ServiceReadOnlyNotice from "@/components/service/ServiceReadOnlyNotice"
+import {
+  petroleumStatusClass,
+  petroleumStatusLabel,
+  petroleumTreatmentLabel,
+} from "@/components/bills/petroleumLevyDisplay"
 
 type Bill = {
   id: string
@@ -91,6 +96,28 @@ type BillItem = {
   unit_price: number
   discount_amount: number
   line_subtotal: number
+  petroleum_product_id?: string | null
+  petroleum_product_code?: string | null
+  petroleum_unit?: string | null
+  petroleum_quantity?: string | null
+  petroleum_transaction_date?: string | null
+  petroleum_levy_treatment?: string | null
+  petroleum_calculation_status?: string | null
+  petroleum_calculated_total?: string | null
+  petroleum_supplier_total?: string | null
+  petroleum_difference_total?: string | null
+  petroleum_levies?: Array<{
+    component_code: string
+    component_name: string
+    fixed_amount: string | null
+    rate_percent: string | null
+    basis_unit: string | null
+    calculated_amount: string | null
+    supplier_reported_amount: string | null
+    difference: string | null
+    status: string
+    issues: string[]
+  }> | null
 }
 
 type BillPayment = {
@@ -532,6 +559,153 @@ Thank you.`
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Petroleum levy breakdown (Supplier Bill, Stage 13) */}
+              {items.some((item) => item.petroleum_product_id) && (
+                <div className="bg-white rounded-xl border border-indigo-100 shadow-sm overflow-hidden">
+                  <div className="px-6 py-4 border-b border-indigo-100">
+                    <h2 className="text-xs font-semibold text-indigo-700 uppercase tracking-wider">
+                      Petroleum Levy Breakdown
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Calculated from approved statutory configuration for reconciliation.
+                      These amounts are not added to the bill total.
+                    </p>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {items
+                      .filter((item) => item.petroleum_product_id)
+                      .map((item) => (
+                        <div key={`petroleum-${item.id}`} className="px-6 py-4">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-slate-800">
+                              {item.petroleum_product_code ?? "Petroleum"}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              {item.description}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              {item.petroleum_quantity ?? item.qty}{" "}
+                              {item.petroleum_unit ?? ""}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              {petroleumTreatmentLabel(item.petroleum_levy_treatment)}
+                            </span>
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${petroleumStatusClass(
+                                item.petroleum_calculation_status
+                              )}`}
+                            >
+                              {petroleumStatusLabel(item.petroleum_calculation_status)}
+                            </span>
+                          </div>
+
+                          {Array.isArray(item.petroleum_levies) &&
+                          item.petroleum_levies.length > 0 ? (
+                            <div className="mt-3 overflow-x-auto">
+                              <table className="w-full text-xs">
+                                <thead>
+                                  <tr className="text-left text-slate-500">
+                                    <th className="pb-1 pr-3 font-medium">Levy</th>
+                                    <th className="pb-1 pr-3 font-medium">Rate</th>
+                                    <th className="pb-1 pr-3 text-right font-medium">Calculated</th>
+                                    <th className="pb-1 pr-3 text-right font-medium">Supplier</th>
+                                    <th className="pb-1 pr-3 text-right font-medium">Difference</th>
+                                    <th className="pb-1 font-medium">Status</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {item.petroleum_levies.map((component) => {
+                                    const rate =
+                                      component.fixed_amount != null
+                                        ? `${docCurrencyDisplay}${component.fixed_amount}${
+                                            component.basis_unit ? ` / ${component.basis_unit}` : ""
+                                          }`
+                                        : component.rate_percent != null
+                                          ? `${component.rate_percent}%`
+                                          : "—"
+                                    return (
+                                      <tr
+                                        key={component.component_code}
+                                        className="border-t border-slate-100 align-top"
+                                      >
+                                        <td className="py-1.5 pr-3">
+                                          <div className="font-medium text-slate-700">
+                                            {component.component_code}
+                                          </div>
+                                          <div className="text-[11px] text-slate-500">
+                                            {component.component_name}
+                                          </div>
+                                        </td>
+                                        <td className="py-1.5 pr-3 text-slate-600">{rate}</td>
+                                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-700">
+                                          {component.calculated_amount != null
+                                            ? `${docCurrencyDisplay}${component.calculated_amount}`
+                                            : "—"}
+                                        </td>
+                                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-700">
+                                          {component.supplier_reported_amount != null
+                                            ? `${docCurrencyDisplay}${component.supplier_reported_amount}`
+                                            : "—"}
+                                        </td>
+                                        <td className="py-1.5 pr-3 text-right tabular-nums text-slate-700">
+                                          {component.difference != null
+                                            ? `${docCurrencyDisplay}${component.difference}`
+                                            : "—"}
+                                        </td>
+                                        <td className="py-1.5">
+                                          <span
+                                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[11px] ${petroleumStatusClass(
+                                              component.status
+                                            )}`}
+                                          >
+                                            {petroleumStatusLabel(component.status)}
+                                          </span>
+                                        </td>
+                                      </tr>
+                                    )
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <p className="mt-2 text-xs text-slate-500">
+                              No levy component applies to this line under the approved
+                              configuration.
+                            </p>
+                          )}
+
+                          <div className="mt-2 flex flex-wrap gap-4 text-xs text-slate-600">
+                            <span>
+                              Calculated total:{" "}
+                              <span className="font-semibold text-slate-800">
+                                {item.petroleum_calculated_total != null
+                                  ? `${docCurrencyDisplay}${item.petroleum_calculated_total}`
+                                  : "withheld"}
+                              </span>
+                            </span>
+                            {item.petroleum_supplier_total != null && (
+                              <span>
+                                Supplier-reported total:{" "}
+                                <span className="font-semibold text-slate-800">
+                                  {docCurrencyDisplay}
+                                  {item.petroleum_supplier_total}
+                                </span>
+                              </span>
+                            )}
+                            {item.petroleum_difference_total != null &&
+                              item.petroleum_difference_total !== "0.00" && (
+                                <span className="font-medium text-amber-700">
+                                  Difference: {docCurrencyDisplay}
+                                  {item.petroleum_difference_total}
+                                </span>
+                              )}
+                          </div>
+                        </div>
+                      ))}
                   </div>
                 </div>
               )}

@@ -17,6 +17,12 @@ import { getCurrencySymbol } from "@/lib/currency"
 import { enforceServiceIndustryMinTierWrite } from "@/lib/serviceWorkspace/enforceServiceIndustryMinTier"
 import { resolveMaterialInventoryAccount } from "@/lib/bills/resolveMaterialInventoryAccount"
 import { resolveBillSupplierLink } from "@/lib/bills/resolveBillSupplierLink"
+import {
+  calculateSupplierBillPetroleumLine,
+  isPetroleumLevyResolved,
+  toPetroleumBillItemColumns,
+  type PetroleumLevyResult,
+} from "@/lib/bills/petroleumLevy"
 
 type HeaderDiscountRejection = {
   error: string
@@ -327,9 +333,88 @@ export async function POST(request: NextRequest) {
     // The GHS 2,000 resident-contract threshold is informational only. The
     // tenant may apply WHT to any document, including below the threshold.
 
+    // Petroleum lines: load approved configuration and calculate the levy
+    // breakdown server-side. Client-supplied rates/statuses are never trusted.
+    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    if (bill_type === "standard" && Array.isArray(items)) {
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index] as Record<string, unknown>
+        const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
+        if (!petroleumProductId) continue
+        const lineTotal =
+          Math.round(
+            ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+              (Number(item.discount_amount) || 0)) *
+              100
+          ) / 100
+        const levied = await calculateSupplierBillPetroleumLine(supabase, business_id, {
+          productId: petroleumProductId,
+          quantity: item.qty as string | number,
+          transactionDate: issue_date,
+          treatment:
+            item.petroleum_levy_treatment === "separate" ? "separate" : "included",
+          supplierAmounts: Array.isArray(item.petroleum_supplier_amounts)
+            ? (item.petroleum_supplier_amounts as Array<{
+                component_code: string
+                amount: string | number
+              }>)
+            : null,
+          lineTotal,
+        })
+        if (!levied.ok) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: levied.error,
+              code: levied.code,
+              item_index: index,
+            },
+            { status: levied.status }
+          )
+        }
+        petroleumByIndex.set(index, levied.value)
+      }
+    }
+    const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
+      (result) => !isPetroleumLevyResolved(result.status)
+    )
+
+    // A retried submission must not create a second payable for the same
+    // supplier invoice. Match the supplier + bill number when possible. This
+    // is a best-effort guard: a lookup failure must not block bill creation.
+    let duplicateBillId: string | null = null
+    try {
+      const duplicateQuery = supabase
+        .from("bills")
+        .select("id, status")
+        .eq("business_id", business_id)
+        .eq("bill_number", bill_number.trim())
+        .is("deleted_at", null)
+      const duplicate = supplierLink.supplier_id
+        ? await duplicateQuery.eq("supplier_id", supplierLink.supplier_id).maybeSingle()
+        : await duplicateQuery
+            .is("supplier_id", null)
+            .eq("supplier_name", supplierNameValue)
+            .maybeSingle()
+      if (duplicate.data) duplicateBillId = String(duplicate.data.id)
+    } catch (duplicateError) {
+      console.warn("[bills/create] duplicate bill lookup skipped:", duplicateError)
+    }
+    if (duplicateBillId) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "A bill with this number already exists for this supplier.",
+          code: "DUPLICATE_BILL",
+          bill_id: duplicateBillId,
+        },
+        { status: 409 }
+      )
+    }
+
     // Standard bills: always insert as draft, then insert lines, then open if requested
     // so the post trigger never runs before bill_items exist.
-    const wantsOpen = status !== "draft"
+    const wantsOpen = status !== "draft" && !petroleumUnresolved
     const insertStatus = bill_type === "standard" ? "draft" : wantsOpen ? "open" : "draft"
 
     // Create bill
@@ -448,11 +533,12 @@ export async function POST(request: NextRequest) {
       // bill_items.account_id → chart_of_accounts(id). Materials store CoA 1450;
       // post_bill_to_ledger still routes material_id lines to accounts.code 1450
       // even if an older row has a null account_id.
-      const billItems = items.map((item: any) => {
+      const billItems = items.map((item: any, index: number) => {
         const mid =
           item.material_id != null && String(item.material_id).trim() !== ""
             ? String(item.material_id).trim()
             : null
+        const levied = petroleumByIndex.get(index)
         return {
           bill_id: bill.id,
           description: item.description || "",
@@ -464,6 +550,7 @@ export async function POST(request: NextRequest) {
             (Number(item.discount_amount) || 0),
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
+          ...(levied ? toPetroleumBillItemColumns(levied) : {}),
         }
       })
 
@@ -567,7 +654,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ 
       success: true,
       bill,
-      message: "Bill created successfully"
+      message: petroleumUnresolved
+        ? "Bill saved as a draft. The petroleum levy calculation is not verified and the bill cannot be opened until the statutory configuration is resolved."
+        : "Bill created successfully",
+      ...(petroleumUnresolved
+        ? {
+            petroleum_unresolved: true,
+            petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
+              (result) => result.issues
+            ),
+          }
+        : {}),
     }, { status: 201 })
   } catch (error: any) {
     console.error("Error creating bill:", error)
