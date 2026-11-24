@@ -1055,4 +1055,91 @@ describe("Stage 11 Fix 01 - mandatory levy completeness", () => {
     const second = calculateBatchComponents(makeBatch(), config)
     expect(second).toEqual(first)
   })
+
+  it("blocks a statutory levy that has an approved rule but no applicability decision", () => {
+    const newLevy: ComponentCatalogueView = {
+      id: "comp-new-levy",
+      code: "NEW-LEVY",
+      name: "New statutory levy (synthetic)",
+      classification: "statutory_levy",
+    }
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({
+        components: [...COMPONENTS, newLevy],
+        applicability: [makeApplicability()],
+        rules: [
+          makeRule({ id: "rule-spt" }),
+          makeRule({ id: "rule-new", component_id: "comp-new-levy", fixed_amount: "0.10" }),
+        ],
+        liabilities: [makeLiability()],
+        policies: [makePolicy()],
+      })
+    )
+    expect(result.status).toBe("configuration_missing")
+    const added = result.lines[0].components.find((component) => component.component_code === "NEW-LEVY")
+    expect(added).toMatchObject({
+      component_code: "NEW-LEVY",
+      calculated_amount: null,
+      status: "configuration_missing",
+    })
+    expect(added?.issues.join(" ")).toMatch(/no approved applicability decision/)
+  })
+
+  it("blocks a date gap between applicability periods", () => {
+    const config = makeConfig({
+      applicability: [
+        makeApplicability({
+          id: "app-jan",
+          effective_start_date: "2026-01-01",
+          effective_end_date: "2026-01-31",
+        }),
+        makeApplicability({
+          id: "app-mar",
+          effective_start_date: "2026-03-01",
+          effective_end_date: "2026-12-31",
+        }),
+      ],
+      rules: [
+        makeRule({
+          id: "rule-1",
+          effective_start_date: "2026-01-01",
+          effective_end_date: "2026-12-31",
+        }),
+      ],
+      liabilities: [makeLiability()],
+      policies: [makePolicy()],
+    })
+    const result = calculateBatchComponents(makeBatch({ business_date: "2026-02-15" }), config)
+    expect(result.status).toBe("configuration_missing")
+    expect(result.lines[0].components[0]).toMatchObject({
+      component_code: "SPT",
+      calculated_amount: null,
+      status: "configuration_missing",
+    })
+    expect(result.lines[0].components[0].issues.join(" ")).toMatch(/no approved applicability decision/)
+  })
+
+  it("still calculates a non-statutory component that has no applicability row", () => {
+    const result = calculateBatchComponents(
+      makeBatch(),
+      makeConfig({
+        applicability: [makeApplicability()],
+        rules: [
+          makeRule({ id: "rule-spt" }),
+          makeRule({ id: "rule-margin", component_id: COMP_MARGIN, fixed_amount: "0.05" }),
+        ],
+        liabilities: [makeLiability()],
+        policies: [makePolicy()],
+      })
+    )
+    expect(result.status).toBe("ready")
+    expect(
+      result.lines[0].components.map((component) => component.component_code).sort()
+    ).toEqual(["DEALER-MARGIN", "SPT"])
+    const margin = result.lines[0].components.find(
+      (component) => component.component_code === "DEALER-MARGIN"
+    )
+    expect(margin?.calculated_amount).toBe("50.00")
+  })
 })

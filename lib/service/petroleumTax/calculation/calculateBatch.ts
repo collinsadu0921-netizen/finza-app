@@ -30,6 +30,7 @@ import type {
 } from "./types"
 import type { BatchArrangementOverride } from "./journalPreview"
 import {
+  isEffectiveOn,
   resolveHistoricalWindow,
   selectApplicableApplicability,
   selectApplicableRule,
@@ -38,6 +39,13 @@ import {
   type CalculationConfiguration,
 } from "./resolveConfiguration"
 import { buildJournalPreview } from "./journalPreview"
+
+function isStatutoryComponent(component: ComponentCatalogueView): boolean {
+  return (
+    component.classification === "statutory_tax" ||
+    component.classification === "statutory_levy"
+  )
+}
 
 const STATUS_RANK: Record<CalculationStatus, number> = {
   ready: 0,
@@ -117,8 +125,9 @@ export function calculateBatchComponents(
     // its absence cannot silently disappear from the calculation.
     const reported = line.component_amounts ?? []
     const rulesForProduct = config.rulesByProduct.get(line.product_id) ?? []
+    const applicabilityHistory = config.applicabilityByProduct.get(line.product_id) ?? []
     const applicability = selectApplicableApplicability(
-      config.applicabilityByProduct.get(line.product_id) ?? [],
+      applicabilityHistory,
       line.product_id,
       batch.business_date
     )
@@ -129,7 +138,9 @@ export function calculateBatchComponents(
     const componentsToEvaluate: Array<{
       catalogue: ComponentCatalogueView
       applicability: LevyApplicabilityView | null
+      reason: "source_reported" | "no_applicability_decision" | "commercial_rule"
     }> = []
+    const queuedComponentIds = new Set<string>()
 
     for (const row of applicability) {
       const catalogue = config.componentsById.get(row.component_id)
@@ -172,7 +183,7 @@ export function calculateBatchComponents(
         }
         continue
       }
-      componentsToEvaluate.push({ catalogue, applicability: row })
+      componentsToEvaluate.push({ catalogue, applicability: row, reason: "source_reported" })
     }
 
     // A source-reported component is still evaluated if it has no applicability
@@ -187,7 +198,38 @@ export function calculateBatchComponents(
         continue
       }
       if (applicabilityByComponentId.has(catalogue.id)) continue
-      componentsToEvaluate.push({ catalogue, applicability: null })
+      if (queuedComponentIds.has(catalogue.id)) continue
+      queuedComponentIds.add(catalogue.id)
+      componentsToEvaluate.push({ catalogue, applicability: null, reason: "source_reported" })
+    }
+
+    // Completeness: a levy that has ever been decided for this product, or that
+    // has an approved effective rule, must also have an applicability decision
+    // for this date. Without this check a new levy, or a gap between effective
+    // periods, is simply absent and the remaining levies look complete.
+    const knownComponentIds = new Set<string>()
+    for (const row of applicabilityHistory) knownComponentIds.add(row.component_id)
+    for (const rule of rulesForProduct) {
+      if (rule.status === "approved" && isEffectiveOn(rule, batch.business_date)) {
+        knownComponentIds.add(rule.component_id)
+      }
+    }
+    for (const componentId of knownComponentIds) {
+      if (applicabilityByComponentId.has(componentId) || queuedComponentIds.has(componentId)) {
+        continue
+      }
+      const catalogue = config.componentsById.get(componentId)
+      if (!catalogue) continue
+      queuedComponentIds.add(componentId)
+      componentsToEvaluate.push({
+        catalogue,
+        applicability: null,
+        // Commercial components (margins) keep their rule-driven behaviour;
+        // statutory levies must always be explicitly decided.
+        reason: isStatutoryComponent(catalogue)
+          ? "no_applicability_decision"
+          : "commercial_rule",
+      })
     }
 
     const hasApplicability = applicability.length > 0
@@ -224,7 +266,30 @@ export function calculateBatchComponents(
         continue
       }
 
-      if (!applicabilityRow) {
+      if (!applicabilityRow && item.reason === "no_applicability_decision") {
+        components.push({
+          component_code: catalogue.code,
+          component_name: catalogue.name,
+          classification: catalogue.classification,
+          rule: null,
+          quantity: line.quantity,
+          unit: line.unit,
+          basis_amount: null,
+          calculated_amount: null,
+          reported_amount: reportedAmount,
+          difference: null,
+          liability: null,
+          treatment: null,
+          policy: null,
+          status: "configuration_missing",
+          issues: [
+            `${catalogue.code} is a statutory levy for ${line.product_code} on ${batch.business_date}, but no approved applicability decision covers this date; calculation blocked.`,
+          ],
+        })
+        continue
+      }
+
+      if (!applicabilityRow && item.reason !== "commercial_rule") {
         components.push({
           component_code: catalogue.code,
           component_name: catalogue.name,
