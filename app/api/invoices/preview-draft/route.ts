@@ -28,6 +28,10 @@ import {
   loadInvoiceSettingsForDocument,
   mergeInvoiceTermsFooter,
 } from "@/lib/invoices/loadInvoiceSettingsForDocument"
+import {
+  calculateInvoicePetroleumLine,
+  toDocumentPetroleumDisclosure,
+} from "@/lib/invoices/petroleumLevy"
 
 const DRAFT_BANNER_HTML = `
 <div style="background: #fef3c7; border-bottom: 2px solid #f59e0b; color: #92400e; padding: 10px 20px; font-weight: 600; text-align: center;">
@@ -172,6 +176,27 @@ export async function POST(request: NextRequest) {
         line_subtotal: lineTotal,
       }
     })
+
+    await Promise.all(
+      (items || []).map(async (item: any, index: number) => {
+        if (!item.petroleum_product_id) return
+        if (
+          item.petroleum_charge_treatment != null &&
+          item.petroleum_charge_treatment !== "included"
+        ) {
+          return
+        }
+        const result = await calculateInvoicePetroleumLine(supabase, finalBusinessId, {
+          productId: String(item.petroleum_product_id),
+          quantity: Number(item.qty ?? item.quantity ?? 0),
+          transactionDate: String(issue_date ?? new Date().toISOString().split("T")[0]),
+          lineTotal: Number(documentItems[index]?.line_subtotal ?? 0),
+        })
+        if (result.ok && documentItems[index]) {
+          documentItems[index].petroleum = toDocumentPetroleumDisclosure(result.value)
+        }
+      })
+    )
 
     // WHT: applied on pre-tax base (subtotal), not on VAT-inclusive total.
     // Resident contract threshold is tested on the GHS equivalent base.

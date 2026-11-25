@@ -44,7 +44,7 @@ export const PUBLIC_INVOICE_COLUMNS = [
 export const PUBLIC_INVOICE_CUSTOMER_SELECT = "id, name, email, phone, whatsapp_phone, address, tin"
 
 export const PUBLIC_INVOICE_ITEM_SELECT =
-  "id, description, qty, unit_price, discount_amount, line_subtotal"
+  "id, description, qty, unit_price, discount_amount, line_subtotal, petroleum_product_id, petroleum_product_code, petroleum_unit, petroleum_quantity, petroleum_charge_treatment, petroleum_calculation_status, petroleum_levies, petroleum_calculated_total"
 
 /** Public invoice JSON: invoice + customer embed only (business loaded separately). */
 export const PUBLIC_INVOICE_SELECT_WITH_CUSTOMER = `

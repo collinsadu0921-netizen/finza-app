@@ -8,6 +8,10 @@ import {
   loadInvoiceSettingsForDocument,
   mergeInvoiceTermsFooter,
 } from "@/lib/invoices/loadInvoiceSettingsForDocument"
+import {
+  calculateInvoicePetroleumLine,
+  toDocumentPetroleumDisclosure,
+} from "@/lib/invoices/petroleumLevy"
 
 export async function POST(request: NextRequest) {
   try {
@@ -169,6 +173,27 @@ export async function POST(request: NextRequest) {
         line_subtotal: lineTotal,
       }
     })
+
+    await Promise.all(
+      (items || []).map(async (item: any, index: number) => {
+        if (!item.petroleum_product_id) return
+        if (
+          item.petroleum_charge_treatment != null &&
+          item.petroleum_charge_treatment !== "included"
+        ) {
+          return
+        }
+        const result = await calculateInvoicePetroleumLine(supabase, finalBusinessId, {
+          productId: String(item.petroleum_product_id),
+          quantity: Number(item.qty ?? item.quantity ?? 0),
+          transactionDate: String(issue_date ?? new Date().toISOString().split("T")[0]),
+          lineTotal: Number(documentItems[index]?.line_subtotal ?? 0),
+        })
+        if (result.ok && documentItems[index]) {
+          documentItems[index].petroleum = toDocumentPetroleumDisclosure(result.value)
+        }
+      })
+    )
 
     const documentTotals: DocumentTotals = {
       subtotal,

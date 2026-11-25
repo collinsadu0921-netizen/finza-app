@@ -48,6 +48,26 @@ export interface CustomerInfo {
   address?: string | null
 }
 
+export interface DocumentPetroleumLevy {
+  component_code: string
+  component_name?: string | null
+  fixed_amount?: string | null
+  rate_percent?: string | null
+  basis_unit?: string | null
+  calculated_amount?: string | null
+  status?: string | null
+}
+
+export interface DocumentPetroleumDisclosure {
+  product_code: string
+  product_name?: string | null
+  unit?: string | null
+  quantity?: number | null
+  treatment: "included"
+  levies: DocumentPetroleumLevy[]
+  calculated_total?: number | null
+}
+
 export interface DocumentItem {
   id?: string
   description: string
@@ -59,6 +79,8 @@ export interface DocumentItem {
   line_subtotal?: number
   line_total?: number
   total?: number
+  /** Informational statutory levy disclosure (included in the selling price). */
+  petroleum?: DocumentPetroleumDisclosure | null
 }
 
 export interface DocumentMeta {
@@ -331,6 +353,7 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
       unitPrice,
       discount: Math.round(discount * 100) / 100,
       lineTotal: Math.round(Number(lineTotal) * 100) / 100,
+      petroleum: item.petroleum ?? null,
     }
   })
 
@@ -395,6 +418,60 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
       useGrouping: true,
       symbolNumberGlue: "\u00A0",
     })
+  const petroleumItems = formattedItems.filter(
+    (item) => item.petroleum && (item.petroleum.levies?.length ?? 0) > 0
+  )
+  const petroleumDisclosureHtml =
+    petroleumItems.length === 0
+      ? ""
+      : `
+      <div class="petroleum-disclosure">
+        <div class="section-label">Petroleum levies included in fuel price</div>
+        <p class="petroleum-note">
+          These statutory levies are already included in the fuel selling price. They are
+          disclosed for information and are not added to the invoice total.
+        </p>
+        ${petroleumItems
+          .map((item) => {
+            const disclosure = item.petroleum!
+            const rows = disclosure.levies
+              .map((levy) => {
+                const rate =
+                  levy.fixed_amount != null
+                    ? `${fmtMoney(Number(levy.fixed_amount))}${levy.basis_unit ? ` / ${escapeHtml(String(levy.basis_unit))}` : ""}`
+                    : levy.rate_percent != null
+                      ? `${escapeHtml(String(levy.rate_percent))}%`
+                      : "—"
+                const amount =
+                  levy.calculated_amount != null ? fmtMoney(Number(levy.calculated_amount)) : "—"
+                const label = levy.component_name || levy.component_code
+                return `<tr>
+                  <td>${escapeHtml(String(label))}</td>
+                  <td class="td-num">${rate}</td>
+                  <td class="td-num">${amount}</td>
+                </tr>`
+              })
+              .join("")
+            return `
+              <div class="petroleum-block">
+                <div class="petroleum-product">
+                  ${escapeHtml(String(disclosure.product_name || disclosure.product_code))}
+                  ${disclosure.quantity != null ? ` · ${escapeHtml(String(disclosure.quantity))} ${escapeHtml(String(disclosure.unit || ""))}` : ""}
+                  <span class="petroleum-badge">Included</span>
+                </div>
+                <table class="petroleum-table">
+                  <thead><tr><th>Levy</th><th class="text-right">Rate</th><th class="text-right">Amount</th></tr></thead>
+                  <tbody>${rows}</tbody>
+                </table>
+                ${disclosure.calculated_total != null ? `<div class="petroleum-total">Levies included: ${fmtMoney(disclosure.calculated_total)}</div>` : ""}
+              </div>
+            `
+          })
+          .join("")}
+      </div>
+    `
+
+
 
   let statusBadgeHtml = ""
   if (
@@ -687,6 +764,68 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
         font-variant-numeric: tabular-nums;
       }
       td.text-right { text-align: right; }
+      .petroleum-disclosure {
+        margin: 16px 0 8px 0;
+        padding: 12px 14px;
+        border: 1px solid #dbeafe;
+        background: #f8fbff;
+        border-radius: 6px;
+      }
+      .petroleum-note {
+        margin: 4px 0 10px 0;
+        font-size: 11px;
+        line-height: 1.45;
+        color: #64748b;
+      }
+      .petroleum-block { margin-top: 10px; }
+      .petroleum-product {
+        font-size: 12px;
+        font-weight: 600;
+        color: #1e293b;
+        margin-bottom: 4px;
+      }
+      .petroleum-badge {
+        display: inline-block;
+        margin-left: 6px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        border: 1px solid #bbf7d0;
+        background: #f0fdf4;
+        color: #15803d;
+        font-size: 10px;
+        font-weight: 600;
+      }
+      table.petroleum-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      table.petroleum-table th {
+        text-align: left;
+        padding: 4px 6px;
+        color: #64748b;
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      table.petroleum-table th.text-right { text-align: right; }
+      table.petroleum-table td {
+        padding: 4px 6px;
+        color: #334155;
+        border-bottom: 1px solid #f1f5f9;
+      }
+      table.petroleum-table td.td-num {
+        text-align: right;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .petroleum-total {
+        margin-top: 4px;
+        text-align: right;
+        font-size: 11px;
+        color: #475569;
+      }
       .totals-explainer {
         margin: 0 0 10px 0;
         padding: 8px 10px;
@@ -1078,6 +1217,8 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
             .join("")}
         </tbody>
       </table>
+
+      ${petroleumDisclosureHtml}
 
       ${taxTotalsExplainer}
       <div class="totals-wrap">

@@ -23,6 +23,7 @@ import {
 import { StatusBadge } from "@/components/ui/StatusBadge"
 import { NativeSelect } from "@/components/ui/NativeSelect"
 import { MenuSelect, type MenuSelectOption } from "@/components/ui/MenuSelect"
+import PetroleumInvoiceLine from "@/components/invoices/PetroleumInvoiceLine"
 import { formatMoney, formatMoneyWithSymbol } from "@/lib/money"
 import { openWhatsAppUrlInBrowser } from "@/lib/communication/openWhatsAppClient"
 import { ServiceFinancialWritePageGuard } from "@/components/service/ServiceFinancialWritePageGuard"
@@ -66,6 +67,8 @@ type InvoiceItem = {
   _rawQty?: string
   _rawPrice?: string
   _rawDiscount?: string
+  petroleum_product_id?: string | null
+  petroleum_calculation_status?: string | null
 }
 
 type BillableJobUsage = {
@@ -168,8 +171,19 @@ const LineItemRow = memo(function LineItemRow({
             />
           ) : (
             <MenuSelect
-              value={item.product_id || ""}
-              onValueChange={(v) => (v ? onSelectProduct(item.id, v) : onUpdate(item.id, "product_id", null))}
+              value={
+                item.petroleum_product_id
+                  ? `petroleum:${item.petroleum_product_id}`
+                  : item.product_id || ""
+              }
+              onValueChange={(v) => {
+                if (!v) {
+                  onUpdate(item.id, "product_id", null)
+                  onUpdate(item.id, "petroleum_product_id", null)
+                  return
+                }
+                onSelectProduct(item.id, v)
+              }}
               options={productMenuOptions}
               placeholder="Select product or service…"
               size="sm"
@@ -284,6 +298,9 @@ function NewInvoicePageContent() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [businessId, setBusinessId] = useState("")
+  const [petroleumProducts, setPetroleumProducts] = useState<
+    Array<{ id: string; code: string; name: string; unit: string }>
+  >([])
   const [businessIndustry, setBusinessIndustry] = useState<string | null>(null)
   const [businessCountry, setBusinessCountry] = useState<string | null>(null)
 
@@ -529,6 +546,23 @@ function NewInvoicePageContent() {
   }, [])
 
   useEffect(() => {
+    if (!businessId) return
+    let cancelled = false
+    fetch(`/api/bills/petroleum-products?business_id=${encodeURIComponent(businessId)}`)
+      .then((response) => response.json())
+      .then((data) => {
+        if (cancelled) return
+        setPetroleumProducts(Array.isArray(data.products) ? data.products : [])
+      })
+      .catch(() => {
+        if (!cancelled) setPetroleumProducts([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [businessId])
+
+  useEffect(() => {
     if (businessIndustry !== "service" || !businessId) {
       setMaterials([])
       setMaterialsPickerState("idle")
@@ -611,6 +645,26 @@ function NewInvoicePageContent() {
   // products is loaded once on mount and never changes after that, so
   // [products] dep recreates this callback at most twice (empty → loaded).
   const selectProduct = useCallback((itemId: string, productId: string) => {
+    if (productId.startsWith("petroleum:")) {
+      const petroleumId = productId.slice("petroleum:".length)
+      const petroleum = petroleumProducts.find((p) => p.id === petroleumId)
+      if (!petroleum) return
+      setItems(prev => prev.map(it => {
+        if (it.id !== itemId) return it
+        const qty = it.quantity || 1
+        const nextItem = {
+          ...it,
+          product_id: null,
+          material_id: null,
+          _lineKind: "service" as const,
+          petroleum_product_id: petroleum.id,
+          description: it.description?.trim() ? it.description : petroleum.name,
+          quantity: qty,
+        }
+        return { ...nextItem, total: getLineTotal(nextItem) }
+      }))
+      return
+    }
     const product = products.find((p) => p.id === productId)
     if (!product) return
     setItems(prev => prev.map(it => {
@@ -620,6 +674,7 @@ function NewInvoicePageContent() {
       const nextItem = {
         ...it,
         product_id: productId,
+        petroleum_product_id: null,
         material_id: null,
         _lineKind: "service" as const,
         description: product.name,
@@ -628,7 +683,7 @@ function NewInvoicePageContent() {
       }
       return { ...nextItem, total: getLineTotal(nextItem) }
     }))
-  }, [products])
+  }, [products, petroleumProducts])
 
   const applyMaterialDirectSale = useCallback((itemId: string, materialId: string) => {
     const material = materials.find((m) => m.id === materialId)
@@ -922,7 +977,9 @@ function NewInvoicePageContent() {
           qty: Number(item.quantity) || 0,
           unit_price: Number(item.price) || 0,
           discount_amount: getDiscountAmount(item),
-          line_subtotal: getLineTotal(item)
+          line_subtotal: getLineTotal(item),
+          petroleum_product_id: item.petroleum_product_id || null,
+          petroleum_charge_treatment: item.petroleum_product_id ? "included" : null,
         }))
       }
 
@@ -1007,8 +1064,12 @@ function NewInvoicePageContent() {
         value: p.id,
         label: `${p.name}${p.price != null ? ` — ${formatMoneyWithSymbol(Number(p.price), displaySymbol)}` : ""}`,
       })),
+      ...petroleumProducts.map((p) => ({
+        value: `petroleum:${p.id}`,
+        label: `Petroleum: ${p.code} — ${p.name} (${p.unit})`,
+      })),
     ]
-  }, [products, businessIndustry, displaySymbol])
+  }, [products, petroleumProducts, businessIndustry, displaySymbol])
 
   // When under /service/*, the service layout already provides ProtectedLayout (sidebar + header).
   // Avoid double layout (double header/logout and shifted content).
@@ -1354,6 +1415,53 @@ function NewInvoicePageContent() {
                   </tbody>
                 </table>
               </div>
+
+              {items.some((item) => item.petroleum_product_id) && (
+                <div className="px-8 py-6 border-t border-slate-200 bg-blue-50/20">
+                  <h3 className="text-xs font-bold text-blue-700 uppercase tracking-wider mb-1">
+                    Petroleum levies included in fuel price
+                  </h3>
+                  <p className="mb-3 text-xs text-slate-500">
+                    Statutory levies are already included in the commercial selling price.
+                    They are disclosed for information and are not added to the invoice total.
+                  </p>
+                  <div className="space-y-3">
+                    {items
+                      .filter((item) => item.petroleum_product_id)
+                      .map((item) => (
+                        <PetroleumInvoiceLine
+                          key={`petroleum-${item.id}`}
+                          businessId={businessId}
+                          productId={item.petroleum_product_id!}
+                          quantity={Number(item.quantity) || 0}
+                          transactionDate={issueDate}
+                          lineTotal={getLineTotal(item)}
+                          currencySymbol={displaySymbol}
+                          onPreview={(preview) => {
+                            const status = preview?.status ?? null
+                            setItems((prev) => {
+                              const current = prev.find((entry) => entry.id === item.id)
+                              if (
+                                !current ||
+                                current.petroleum_calculation_status === status
+                              ) {
+                                return prev
+                              }
+                              return prev.map((entry) =>
+                                entry.id === item.id
+                                  ? {
+                                      ...entry,
+                                      petroleum_calculation_status: status,
+                                    }
+                                  : entry
+                              )
+                            })
+                          }}
+                        />
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 4. Financial Summary Panel */}
@@ -1551,6 +1659,8 @@ function NewInvoicePageContent() {
                     qty: Number(item.quantity) || 0,
                     unit_price: Number(item.price) || 0,
                     discount_amount: getDiscountAmount(item),
+                    petroleum_product_id: item.petroleum_product_id || null,
+                    petroleum_charge_treatment: item.petroleum_product_id ? "included" : null,
                   })),
                   // Use FX currency when FX is enabled; fall back to home currency
                   currency_symbol: fxEnabled && fxCurrencyCode

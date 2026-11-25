@@ -22,6 +22,12 @@ import {
   validateInvoiceLineMaterials,
 } from "@/lib/invoices/validateInvoiceLineMaterials"
 import {
+  calculateInvoicePetroleumLine,
+  isPetroleumLevyResolved,
+  toInvoicePetroleumItemColumns,
+} from "@/lib/invoices/petroleumLevy"
+import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
+import {
   lineFulfilledQuantity,
   lineReturnedQuantity,
   remainingToFulfilQuantity,
@@ -506,7 +512,7 @@ export async function PUT(
 
     const { data: existingInvoice } = await supabase
       .from("invoices")
-      .select("id, business_id, status, sent_at, paid_at, apply_taxes, invoice_number")
+      .select("id, business_id, status, sent_at, paid_at, apply_taxes, invoice_number, issue_date")
       .eq("id", invoiceId)
       .eq("business_id", scopedBusinessId)
       .single()
@@ -541,6 +547,9 @@ export async function PUT(
     let materialValidationForItems: Awaited<ReturnType<typeof validateInvoiceLineMaterials>> | null =
       null
 
+    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    let petroleumUnresolved = false
+
     if (items && items.length > 0) {
       materialValidationForItems = await validateInvoiceLineMaterials(
         supabase,
@@ -552,6 +561,69 @@ export async function PUT(
         return NextResponse.json(
           { error: materialValidationForItems.error },
           { status: materialValidationForItems.status }
+        )
+      }
+
+      const petroleumTransactionDate = String(
+        issue_date ?? existingInvoice.issue_date ?? new Date().toISOString().split("T")[0]
+      ).split("T")[0]
+
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index] as Record<string, unknown>
+        const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
+        if (!petroleumProductId) continue
+        if (
+          item.petroleum_charge_treatment !== undefined &&
+          item.petroleum_charge_treatment !== null &&
+          item.petroleum_charge_treatment !== "included"
+        ) {
+          return NextResponse.json(
+            {
+              error:
+                "Separately charging petroleum levies on a customer invoice is not enabled. No approved policy or accounting integration currently supports it.",
+              code: "PETROLEUM_INVOICE_TREATMENT_UNVERIFIED",
+            },
+            { status: 422 }
+          )
+        }
+        const lineTotal =
+          Math.round(
+            ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+              (Number(item.discount_amount) || 0)) *
+              100
+          ) / 100
+        const levied = await calculateInvoicePetroleumLine(supabase, businessId, {
+          productId: petroleumProductId,
+          quantity: item.qty as string | number,
+          transactionDate: petroleumTransactionDate,
+          lineTotal,
+        })
+        if (!levied.ok) {
+          return NextResponse.json(
+            { error: levied.error, code: levied.code, item_index: index },
+            { status: levied.status }
+          )
+        }
+        petroleumByIndex.set(index, levied.value)
+      }
+      petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
+        (result) => !isPetroleumLevyResolved(result.status)
+      )
+      if (
+        petroleumUnresolved &&
+        status !== undefined &&
+        status !== "draft"
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
+            code: "PETROLEUM_LEVY_UNRESOLVED",
+            petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
+              (result) => result.issues
+            ),
+          },
+          { status: 422 }
         )
       }
 
@@ -670,6 +742,66 @@ export async function PUT(
     }
 
     // Update invoice fields
+    // Changing the invoice date without resubmitting lines would leave the
+    // petroleum breakdown tied to the old supply date.
+    if (
+      issue_date !== undefined &&
+      existingInvoice.issue_date != null &&
+      String(issue_date) !== String(existingInvoice.issue_date) &&
+      (items === undefined || items.length === 0)
+    ) {
+      const { data: datedPetroleumLines } = await supabase
+        .from("invoice_items")
+        .select("petroleum_product_id")
+        .eq("invoice_id", invoiceId)
+      const hasPetroleum = (
+        Array.isArray(datedPetroleumLines) ? datedPetroleumLines : []
+      ).some((row: { petroleum_product_id?: string | null }) => row.petroleum_product_id)
+      if (hasPetroleum) {
+        return NextResponse.json(
+          {
+            error:
+              "Changing the invoice date requires resubmitting the petroleum lines so the levy disclosure can be recalculated.",
+            code: "PETROLEUM_RECALC_REQUIRED",
+          },
+          { status: 422 }
+        )
+      }
+    }
+
+    // Issuing without resubmitting lines must still respect a levy that was
+    // unresolved when the lines were last saved. The DB trigger is the final
+    // backstop.
+    if (
+      (items === undefined || items.length === 0) &&
+      status !== undefined &&
+      status !== "draft"
+    ) {
+      const { data: storedPetroleumLines } = await supabase
+        .from("invoice_items")
+        .select("petroleum_calculation_status, petroleum_charge_treatment")
+        .eq("invoice_id", invoiceId)
+      const unresolved = (Array.isArray(storedPetroleumLines) ? storedPetroleumLines : []).some(
+        (row: {
+          petroleum_calculation_status?: string | null
+          petroleum_charge_treatment?: string | null
+        }) =>
+          !isPetroleumLevyResolved(row.petroleum_calculation_status) ||
+          (row.petroleum_charge_treatment != null &&
+            row.petroleum_charge_treatment !== "included")
+      )
+      if (unresolved) {
+        return NextResponse.json(
+          {
+            error:
+              "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
+            code: "PETROLEUM_LEVY_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
+    }
+
     if (customer_id !== undefined) updateData.customer_id = customer_id
     
     // Invoice number is system-controlled - reject manual changes
@@ -810,7 +942,10 @@ export async function PUT(
         items,
         validProductServiceIds,
         validMaterialIds
-      )
+      ).map((row, index) => {
+        const levied = petroleumByIndex.get(index)
+        return levied ? { ...row, ...toInvoicePetroleumItemColumns(levied) } : row
+      })
 
       const { error: itemsError } = await supabase
         .from("invoice_items")

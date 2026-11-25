@@ -147,6 +147,14 @@ describe('POST /api/invoices/create - Canonical Tax Engine', () => {
           chain.limit = jest.fn(() => Promise.resolve({ data: [], error: null }))
           return chain
         }
+        if (table === 'accounting_firm_users') {
+          const chain: any = {}
+          chain.select = jest.fn(() => chain)
+          chain.eq = jest.fn(() => chain)
+          chain.limit = jest.fn(() => chain)
+          chain.maybeSingle = jest.fn(() => Promise.resolve({ data: null, error: null }))
+          return chain
+        }
         if (table === 'tax_schedules') {
           const chain: any = {}
           chain.select = jest.fn(() => chain)

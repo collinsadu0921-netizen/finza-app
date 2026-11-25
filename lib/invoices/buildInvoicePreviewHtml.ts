@@ -56,6 +56,9 @@ async function buildInvoicePreviewHtmlFromLoadedInvoice(
     const unitPrice = Number(item.unit_price) || 0
     const discount = Number(item.discount_amount) || 0
     const stored = item.line_subtotal != null ? Number(item.line_subtotal) : undefined
+    const petroleumLevies = Array.isArray(item.petroleum_levies)
+      ? item.petroleum_levies
+      : []
     return {
       id: item.id,
       description: item.description || "Item",
@@ -63,6 +66,40 @@ async function buildInvoicePreviewHtmlFromLoadedInvoice(
       unit_price: unitPrice,
       discount_amount: discount,
       ...(stored !== undefined ? { line_subtotal: stored } : {}),
+      petroleum: item.petroleum_product_id
+        ? {
+            product_code: String(item.petroleum_product_code || "Petroleum"),
+            product_name:
+              item.petroleum_product_code == null
+                ? null
+                : String(item.petroleum_product_code),
+            unit: item.petroleum_unit == null ? null : String(item.petroleum_unit),
+            quantity:
+              item.petroleum_quantity == null
+                ? qty
+                : Number(item.petroleum_quantity),
+            treatment: "included" as const,
+            levies: petroleumLevies.map((levy: any) => ({
+              component_code: String(levy.component_code ?? ""),
+              component_name:
+                levy.component_name == null ? null : String(levy.component_name),
+              fixed_amount:
+                levy.fixed_amount == null ? null : String(levy.fixed_amount),
+              rate_percent:
+                levy.rate_percent == null ? null : String(levy.rate_percent),
+              basis_unit: levy.basis_unit == null ? null : String(levy.basis_unit),
+              calculated_amount:
+                levy.calculated_amount == null
+                  ? null
+                  : String(levy.calculated_amount),
+              status: levy.status == null ? null : String(levy.status),
+            })),
+            calculated_total:
+              item.petroleum_calculated_total == null
+                ? null
+                : Number(item.petroleum_calculated_total),
+          }
+        : null,
     }
   })
 

@@ -7,6 +7,7 @@ import { supabase } from "@/lib/supabaseClient"
 import ProtectedLayout from "@/components/ProtectedLayout"
 import { NativeSelect } from "@/components/ui/NativeSelect"
 import { MenuSelect, type MenuSelectOption } from "@/components/ui/MenuSelect"
+import PetroleumInvoiceLine from "@/components/invoices/PetroleumInvoiceLine"
 
 const FragmentWrapper = ({ children }: { children: React.ReactNode }) => <>{children}</>
 import { getCurrentBusiness, getSelectedBusinessId } from "@/lib/business"
@@ -50,6 +51,8 @@ type InvoiceItem = {
   /** Persisted/legacy amount stored on invoice_items. Derived from discount_type/value in the UI. */
   discount_amount?: number
   _rawDiscount?: string
+  petroleum_product_id?: string | null
+  petroleum_calculation_status?: string | null
 }
 
 type BillableJobUsage = {
@@ -171,6 +174,9 @@ function InvoiceEditPageContent() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const [businessId, setBusinessId] = useState("")
+  const [petroleumProducts, setPetroleumProducts] = useState<
+    Array<{ id: string; code: string; name: string; unit: string }>
+  >([])
   const [showCustomerModal, setShowCustomerModal] = useState(false)
   const [newCustomerName, setNewCustomerName] = useState("")
   const [newCustomerEmail, setNewCustomerEmail] = useState("")
@@ -420,6 +426,8 @@ function InvoiceEditPageContent() {
             discount_type: "amount" as const,
             discount_value: Number(item.discount_amount ?? 0),
             discount_amount: Number(item.discount_amount ?? 0),
+            petroleum_product_id: item.petroleum_product_id ?? null,
+            petroleum_calculation_status: item.petroleum_calculation_status ?? null,
           }
 
           console.log(`📋 Mapped item: qty=${item.qty}, unit_price=${item.unit_price} → quantity=${mapped.quantity}, price=${mapped.price}`)
@@ -475,6 +483,23 @@ function InvoiceEditPageContent() {
     setMaterialsPickerState(result.state)
     setMaterialsPickerMessage(result.message)
   }, [])
+
+  useEffect(() => {
+    if (!businessId) return
+    let cancelled = false
+    fetch(`/api/bills/petroleum-products?business_id=${encodeURIComponent(businessId)}`)
+      .then((response) => response.json())
+      .then((data) => {
+        if (cancelled) return
+        setPetroleumProducts(Array.isArray(data.products) ? data.products : [])
+      })
+      .catch(() => {
+        if (!cancelled) setPetroleumProducts([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [businessId])
 
   useEffect(() => {
     if (!isUnderService || !businessId) {
@@ -551,6 +576,27 @@ function InvoiceEditPageContent() {
   }
 
   const selectProduct = (itemId: string, productId: string) => {
+    if (productId.startsWith("petroleum:")) {
+      const petroleumId = productId.slice("petroleum:".length)
+      const petroleum = petroleumProducts.find((p) => p.id === petroleumId)
+      if (!petroleum) return
+      const currentItem = items.find((i) => i.id === itemId)
+      if (!currentItem) return
+      setItems(
+        items.map((item) => {
+          if (item.id !== itemId) return item
+          return {
+            ...item,
+            product_id: null,
+            material_id: null,
+            _lineKind: "service" as const,
+            petroleum_product_id: petroleum.id,
+            description: item.description?.trim() ? item.description : petroleum.name,
+          }
+        })
+      )
+      return
+    }
     const product = products.find((p) => p.id === productId)
     if (product) {
       const currentItem = items.find(i => i.id === itemId)
@@ -568,6 +614,7 @@ function InvoiceEditPageContent() {
             return {
               ...item,
               product_id: productId,
+              petroleum_product_id: null,
               material_id: null,
               _lineKind: "service" as const,
               description: product.name, // Auto-fill description with product name
@@ -931,6 +978,8 @@ function InvoiceEditPageContent() {
             unit_price: unitPrice,
             discount_amount: discount,
             line_subtotal: lineSubtotal,
+            petroleum_product_id: item.petroleum_product_id || null,
+            petroleum_charge_treatment: item.petroleum_product_id ? "included" : null,
           }
         }),
       }
@@ -985,8 +1034,12 @@ function InvoiceEditPageContent() {
         value: product.id,
         label: `${product.name} - ${currency}${Number(product.price).toFixed(2)}`,
       })),
+      ...petroleumProducts.map((product) => ({
+        value: `petroleum:${product.id}`,
+        label: `Petroleum: ${product.code} — ${product.name} (${product.unit})`,
+      })),
     ]
-  }, [products, currency])
+  }, [products, petroleumProducts, currency])
 
   const materialMenuOptions = useMemo((): MenuSelectOption[] => {
     const list = Array.isArray(materials) ? materials : []
@@ -1335,7 +1388,11 @@ function InvoiceEditPageContent() {
                           />
                         ) : (
                           <MenuSelect
-                            value={item.product_id || ""}
+                            value={
+                              item.petroleum_product_id
+                                ? `petroleum:${item.petroleum_product_id}`
+                                : item.product_id || ""
+                            }
                             onValueChange={(v) => {
                               if (v) {
                                 selectProduct(item.id, v)
@@ -1346,6 +1403,7 @@ function InvoiceEditPageContent() {
                                       return {
                                         ...it,
                                         product_id: null,
+                                        petroleum_product_id: null,
                                         description: "",
                                       }
                                     }
@@ -1597,6 +1655,50 @@ function InvoiceEditPageContent() {
               </div>
             </div>
           </div>
+
+          {items.some((item) => item.petroleum_product_id) && (
+            <div className="bg-blue-50/30 border border-blue-100 rounded-lg p-6 mt-6">
+              <h3 className="text-xs font-bold text-blue-700 uppercase tracking-wider mb-1">
+                Petroleum levies included in fuel price
+              </h3>
+              <p className="mb-3 text-xs text-gray-500">
+                Statutory levies are already included in the commercial selling price. They
+                are disclosed for information and are not added to the invoice total.
+              </p>
+              <div className="space-y-3">
+                {items
+                  .filter((item) => item.petroleum_product_id)
+                  .map((item) => (
+                    <PetroleumInvoiceLine
+                      key={`petroleum-${item.id}`}
+                      businessId={businessId}
+                      productId={item.petroleum_product_id!}
+                      quantity={Number(item.quantity) || 0}
+                      transactionDate={issueDate}
+                      lineTotal={getLineSubtotal(item)}
+                      currencySymbol={currency}
+                      onPreview={(preview) => {
+                        const status = preview?.status ?? null
+                        setItems((prev) => {
+                          const current = prev.find((entry) => entry.id === item.id)
+                          if (
+                            !current ||
+                            current.petroleum_calculation_status === status
+                          ) {
+                            return prev
+                          }
+                          return prev.map((entry) =>
+                            entry.id === item.id
+                              ? { ...entry, petroleum_calculation_status: status }
+                              : entry
+                          )
+                        })
+                      }}
+                    />
+                  ))}
+              </div>
+            </div>
+          )}
 
           {/* Action Buttons */}
           <div className="space-y-4 pt-4">

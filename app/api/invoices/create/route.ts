@@ -23,6 +23,12 @@ import {
   mapInvoiceItemsForInsert,
   validateInvoiceLineMaterials,
 } from "@/lib/invoices/validateInvoiceLineMaterials"
+import {
+  calculateInvoicePetroleumLine,
+  isPetroleumLevyResolved,
+  toInvoicePetroleumItemColumns,
+} from "@/lib/invoices/petroleumLevy"
+import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 
 export async function POST(request: NextRequest) {
   try {
@@ -378,8 +384,76 @@ export async function POST(request: NextRequest) {
       publicToken = Buffer.from(`${business_id}-${Date.now()}`).toString("base64url")
     }
 
+    // Petroleum lines: statutory disclosure only. Levies are treated as
+    // included in the commercial selling price and never change the total.
+    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    if (Array.isArray(items)) {
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index] as Record<string, unknown>
+        const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
+        if (!petroleumProductId) continue
+        if (
+          item.petroleum_charge_treatment !== undefined &&
+          item.petroleum_charge_treatment !== null &&
+          item.petroleum_charge_treatment !== "included"
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                "Separately charging petroleum levies on a customer invoice is not enabled. No approved policy or accounting integration currently supports it.",
+              code: "PETROLEUM_INVOICE_TREATMENT_UNVERIFIED",
+            },
+            { status: 422 }
+          )
+        }
+        const lineTotal =
+          Math.round(
+            ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+              (Number(item.discount_amount) || 0)) *
+              100
+          ) / 100
+        const levied = await calculateInvoicePetroleumLine(supabase, business_id, {
+          productId: petroleumProductId,
+          quantity: item.qty as string | number,
+          transactionDate: issue_date,
+          lineTotal,
+        })
+        if (!levied.ok) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: levied.error,
+              code: levied.code,
+              item_index: index,
+            },
+            { status: levied.status }
+          )
+        }
+        petroleumByIndex.set(index, levied.value)
+      }
+    }
+    const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
+      (result) => !isPetroleumLevyResolved(result.status)
+    )
+    if (status === "sent" && petroleumUnresolved) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "This invoice has a petroleum levy line that is not verified. Save it as a draft until the statutory configuration is resolved.",
+          code: "PETROLEUM_LEVY_UNRESOLVED",
+          petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
+            (result) => result.issues
+          ),
+        },
+        { status: 422 }
+      )
+    }
+
     // Prepare invoice data with validated numeric values
     // Persist canonical tax values directly from TaxResult
+    const hasPetroleumLines = petroleumByIndex.size > 0
     const invoiceData: any = {
       business_id,
       customer_id: customer_id || null,
@@ -401,7 +475,7 @@ export async function POST(request: NextRequest) {
       total_tax: taxResult ? Math.round(taxResult.total_tax * 100) / 100 : 0, // result.total_tax
       total: invoiceTotal, // result.total_amount
       apply_taxes,
-      status: status || "draft",
+      status: hasPetroleumLines && (status || "draft") !== "draft" ? "draft" : status || "draft",
       public_token: publicToken,
       // Canonical tax_lines JSONB (source of truth)
       tax_lines: taxResult ? toTaxLinesJsonb(taxResult) : null,
@@ -421,14 +495,16 @@ export async function POST(request: NextRequest) {
         : 0,
     }
 
-    // If status is "sent", set sent_at timestamp (this is the tax effective date)
-    if (status === "sent") {
+    // If status is "sent", set sent_at timestamp (this is the tax effective date).
+    // Petroleum invoices are inserted as draft first so the levy lines exist
+    // before the finalization trigger runs; sent_at is set on the later issue.
+    if (status === "sent" && !hasPetroleumLines) {
       invoiceData.sent_at = new Date().toISOString()
       // tax_engine_effective_from is already set to effectiveDateForCalculation (sent_at date when status is "sent")
     }
 
     // Create invoice
-    const { data: invoice, error: invoiceError } = await supabase
+    let { data: invoice, error: invoiceError } = await supabase
       .from("invoices")
       .insert(invoiceData)
       .select()
@@ -536,7 +612,10 @@ export async function POST(request: NextRequest) {
       items,
       validProductServiceIds,
       materialValidation.validMaterialIds
-    )
+    ).map((row, index) => {
+      const levied = petroleumByIndex.get(index)
+      return levied ? { ...row, ...toInvoicePetroleumItemColumns(levied) } : row
+    })
 
     const { error: itemsError } = await supabase
       .from("invoice_items")
@@ -554,6 +633,39 @@ export async function POST(request: NextRequest) {
         },
         { status: 500 }
       )
+    }
+
+    // Petroleum invoices are inserted as draft, then finalized after the levy
+    // lines exist so the deferred finalization guard inspects the completed bill.
+    if (hasPetroleumLines && (status || "draft") !== "draft") {
+      const issueUpdate: Record<string, unknown> = { status }
+      if (status === "sent" || status === "paid") {
+        issueUpdate.sent_at = new Date().toISOString()
+      }
+      if (status === "paid") {
+        issueUpdate.paid_at = new Date().toISOString()
+      }
+      const { data: issuedInvoice, error: issueError } = await supabase
+        .from("invoices")
+        .update(issueUpdate)
+        .eq("id", invoice.id)
+        .select()
+        .single()
+      if (issueError) {
+        const unresolved = /PETROLEUM_LEVY_UNRESOLVED/.test(issueError.message)
+        await supabase.from("invoices").delete().eq("id", invoice.id)
+        return NextResponse.json(
+          {
+            success: false,
+            error: unresolved
+              ? "This invoice has a petroleum levy line that is not verified. Save it as a draft until the statutory configuration is resolved."
+              : issueError.message,
+            ...(unresolved ? { code: "PETROLEUM_LEVY_UNRESOLVED" } : {}),
+          },
+          { status: unresolved ? 422 : 500 }
+        )
+      }
+      invoice = issuedInvoice
     }
 
     // Log audit entry
@@ -580,6 +692,14 @@ export async function POST(request: NextRequest) {
         success: true,
         invoiceId: invoice.id,
         invoice: invoice,
+        ...(petroleumUnresolved
+          ? {
+              petroleum_unresolved: true,
+              petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
+                (result) => result.issues
+              ),
+            }
+          : {}),
       },
       { status: 201 }
     )

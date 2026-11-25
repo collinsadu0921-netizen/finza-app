@@ -180,7 +180,9 @@ export async function POST(
           description,
           qty,
           unit_price,
-          line_subtotal
+          line_subtotal,
+          petroleum_calculation_status,
+          petroleum_charge_treatment
         )
       `
       )
@@ -197,6 +199,33 @@ export async function POST(
         },
         { status: 403 }
       )
+    }
+
+    if (!resendOnly) {
+      const unresolvedPetroleum = (
+        Array.isArray(invoice.invoice_items) ? invoice.invoice_items : []
+      ).some(
+        (item: {
+          petroleum_calculation_status?: string | null
+          petroleum_charge_treatment?: string | null
+        }) =>
+          item.petroleum_charge_treatment != null &&
+          (item.petroleum_charge_treatment !== "included" ||
+            !(item.petroleum_calculation_status === "ready" ||
+              item.petroleum_calculation_status === "discrepancy"))
+      )
+      if (unresolvedPetroleum) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
+            message: "Petroleum levy unresolved",
+            code: "PETROLEUM_LEVY_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
     }
 
     try {

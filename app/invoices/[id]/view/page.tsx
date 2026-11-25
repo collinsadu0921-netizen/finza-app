@@ -123,6 +123,22 @@ type InvoiceItem = {
   net_returned_quantity?: number
   returnable_quantity?: number
   remaining_fulfil_quantity?: number
+  petroleum_product_id?: string | null
+  petroleum_product_code?: string | null
+  petroleum_unit?: string | null
+  petroleum_quantity?: string | null
+  petroleum_charge_treatment?: string | null
+  petroleum_calculation_status?: string | null
+  petroleum_calculated_total?: string | null
+  petroleum_levies?: Array<{
+    component_code: string
+    component_name?: string | null
+    fixed_amount?: string | null
+    rate_percent?: string | null
+    basis_unit?: string | null
+    calculated_amount?: string | null
+    status?: string | null
+  }> | null
   fulfilments?: Array<{
     id: string
     quantity: number
@@ -1475,6 +1491,99 @@ Thank you.`
                   </table>
                 </div>
               </div>
+
+              {/* Petroleum levy disclosure (Stage 14) */}
+              {items.some((item) => item.petroleum_product_id) && (
+                <div className="bg-white dark:bg-gray-800 rounded-lg border border-blue-100 dark:border-blue-900 p-6">
+                  <h4 className="text-xs font-bold text-blue-700 dark:text-blue-300 uppercase tracking-widest mb-1">
+                    Petroleum levies included in fuel price
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-gray-400 mb-4">
+                    These statutory levies are already included in the fuel selling price and
+                    are disclosed for information only. They are not added to the invoice total.
+                  </p>
+                  <div className="space-y-4">
+                    {items
+                      .filter((item) => item.petroleum_product_id)
+                      .map((item) => (
+                        <div key={`petroleum-${item.id}`}>
+                          <div className="flex flex-wrap items-center gap-2 text-sm">
+                            <span className="font-semibold text-slate-800 dark:text-gray-100">
+                              {item.petroleum_product_code ||
+                                item.petroleum_product_id}
+                            </span>
+                            <span className="text-xs text-slate-500 dark:text-gray-400">
+                              {item.petroleum_quantity ?? item.qty}{" "}
+                              {item.petroleum_unit ?? ""}
+                            </span>
+                            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              Included
+                            </span>
+                            {item.petroleum_calculation_status !== "ready" &&
+                              item.petroleum_calculation_status !== "discrepancy" && (
+                                <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                                  {item.petroleum_calculation_status ===
+                                  "legal_confirmation_required"
+                                    ? "Legal confirmation required"
+                                    : item.petroleum_calculation_status ===
+                                        "configuration_missing"
+                                      ? "Configuration missing"
+                                      : "Blocked"}
+                                </span>
+                              )}
+                          </div>
+                          {Array.isArray(item.petroleum_levies) &&
+                          item.petroleum_levies.length > 0 ? (
+                            <table className="w-full mt-2 text-xs">
+                              <thead>
+                                <tr className="text-left text-slate-500 dark:text-gray-400">
+                                  <th className="py-1 pr-3 font-medium">Levy</th>
+                                  <th className="py-1 pr-3 text-right font-medium">Rate</th>
+                                  <th className="py-1 text-right font-medium">Amount</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {item.petroleum_levies.map((levy) => {
+                                  const rate =
+                                    levy.fixed_amount != null
+                                      ? `${formatMoney(Number(levy.fixed_amount), invoice.currency_code)}${levy.basis_unit ? ` / ${levy.basis_unit}` : ""}`
+                                      : levy.rate_percent != null
+                                        ? `${levy.rate_percent}%`
+                                        : "—"
+                                  return (
+                                    <tr
+                                      key={levy.component_code}
+                                      className="border-t border-slate-100 dark:border-gray-700"
+                                    >
+                                      <td className="py-1 pr-3 text-slate-700 dark:text-gray-300">
+                                        {levy.component_name || levy.component_code}
+                                      </td>
+                                      <td className="py-1 pr-3 text-right tabular-nums text-slate-600 dark:text-gray-400">
+                                        {rate}
+                                      </td>
+                                      <td className="py-1 text-right tabular-nums text-slate-700 dark:text-gray-300">
+                                        {levy.calculated_amount != null
+                                          ? formatMoney(
+                                              Number(levy.calculated_amount),
+                                              invoice.currency_code
+                                            )
+                                          : "—"}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          ) : (
+                            <p className="mt-1 text-xs text-slate-500 dark:text-gray-400">
+                              No levy component applies under the approved configuration.
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               {/* Notes */}
               {invoice.notes && (

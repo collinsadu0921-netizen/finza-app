@@ -73,6 +73,22 @@ export type InvoiceDocumentItem = {
   unit_price?: number | null
   discount_amount?: number | null
   line_subtotal?: number | null
+  petroleum_product_id?: string | null
+  petroleum_product_code?: string | null
+  petroleum_unit?: string | null
+  petroleum_quantity?: string | null
+  petroleum_charge_treatment?: string | null
+  petroleum_calculation_status?: string | null
+  petroleum_calculated_total?: string | null
+  petroleum_levies?: Array<{
+    component_code: string
+    component_name?: string | null
+    fixed_amount?: string | null
+    rate_percent?: string | null
+    basis_unit?: string | null
+    calculated_amount?: string | null
+    status?: string | null
+  }> | null
 }
 
 export type InvoiceDocumentSettings = {
@@ -299,6 +315,85 @@ export function InvoiceDocument({
           </tbody>
         </table>
       </div>
+
+      {items.some((item) => item.petroleum_product_id) && (
+        <div className="mx-6 my-4 rounded-lg border border-blue-100 bg-blue-50/40 p-4">
+          <h4 className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+            Petroleum levies included in fuel price
+          </h4>
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+            These statutory levies are already included in the fuel selling price and are
+            disclosed for information only. They are not added to the invoice total.
+          </p>
+          <div className="mt-3 space-y-3">
+            {items
+              .filter((item) => item.petroleum_product_id)
+              .map((item, index) => (
+                <div key={`petroleum-${index}`}>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-slate-800">
+                      {item.petroleum_product_code || "Petroleum"}
+                    </span>
+                    <span className="text-slate-500">
+                      {item.petroleum_quantity ?? item.qty ?? 0}{" "}
+                      {item.petroleum_unit ?? ""}
+                    </span>
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      Included
+                    </span>
+                  </div>
+                  {Array.isArray(item.petroleum_levies) &&
+                  item.petroleum_levies.length > 0 ? (
+                    <table className="mt-1 w-full text-[11px]">
+                      <thead>
+                        <tr className="text-left text-slate-500">
+                          <th className="py-0.5 pr-2 font-medium">Levy</th>
+                          <th className="py-0.5 pr-2 text-right font-medium">Rate</th>
+                          <th className="py-0.5 text-right font-medium">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {item.petroleum_levies.map((levy) => {
+                          const rate =
+                            levy.fixed_amount != null
+                              ? `${formatMoney(Number(levy.fixed_amount), invoice.currency_code)}${levy.basis_unit ? ` / ${levy.basis_unit}` : ""}`
+                              : levy.rate_percent != null
+                                ? `${levy.rate_percent}%`
+                                : "—"
+                          return (
+                            <tr
+                              key={levy.component_code}
+                              className="border-t border-blue-100"
+                            >
+                              <td className="py-0.5 pr-2 text-slate-700">
+                                {levy.component_name || levy.component_code}
+                              </td>
+                              <td className="py-0.5 pr-2 text-right tabular-nums text-slate-600">
+                                {rate}
+                              </td>
+                              <td className="py-0.5 text-right tabular-nums text-slate-700">
+                                {levy.calculated_amount != null
+                                  ? formatMoney(
+                                      Number(levy.calculated_amount),
+                                      invoice.currency_code
+                                    )
+                                  : "—"}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      No levy component applies under the approved configuration.
+                    </p>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* Totals — right-aligned (gross + discount match staff view / PDF template) */}
       <div className="px-6 py-5 flex justify-end border-b border-slate-100">

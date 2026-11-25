@@ -171,21 +171,23 @@ export function buildPetroleumLevyResult(params: {
   treatment: PetroleumLevyTreatment
   lineTotal?: string | null
   supplierAmounts?: Array<{ component_code: string; amount: string }>
+  sourceSystem?: string
   config: Awaited<ReturnType<typeof loadCalculationConfiguration>>
 }): PetroleumLevyResult {
   const { businessId, product, quantity, transactionDate, treatment, config } = params
   const supplierAmounts = params.supplierAmounts ?? []
+  const sourceSystem = params.sourceSystem ?? "supplier_bill"
   const lineTotal =
     params.lineTotal && DECIMAL.test(params.lineTotal)
       ? normalizeDecimal(params.lineTotal, 2)
       : "0.00"
 
   const batch: CalculationBatchView = {
-    id: `supplier-bill-${product.id}-${transactionDate}`,
+    id: `${sourceSystem}-${product.id}-${transactionDate}`,
     business_id: businessId,
     business_date: transactionDate,
-    source_system: "supplier_bill",
-    external_batch_id: `supplier-bill-${product.id}-${transactionDate}`,
+    source_system: sourceSystem,
+    external_batch_id: `${sourceSystem}-${product.id}-${transactionDate}`,
     external_version: 1,
     currency_code: "GHS",
     status: "accepted",
