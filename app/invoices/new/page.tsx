@@ -24,6 +24,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge"
 import { NativeSelect } from "@/components/ui/NativeSelect"
 import { MenuSelect, type MenuSelectOption } from "@/components/ui/MenuSelect"
 import PetroleumInvoiceLine from "@/components/invoices/PetroleumInvoiceLine"
+import { splitInvoiceLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 import { formatMoney, formatMoneyWithSymbol } from "@/lib/money"
 import { openWhatsAppUrlInBrowser } from "@/lib/communication/openWhatsAppClient"
 import { ServiceFinancialWritePageGuard } from "@/components/service/ServiceFinancialWritePageGuard"
@@ -833,15 +834,32 @@ function NewInvoicePageContent() {
   let legacyTaxAmounts: ReturnType<typeof getLegacyTaxAmounts> | null = null
 
   if (applyGhanaTax && items.length > 0 && subtotal > 0) {
+    // Act 1151 First Schedule para 15 petroleum products are VAT/NHIL/
+    // GETFund exempt. Tax only the ordinary lines and add the exempt fuel
+    // value back at face value.
+    const petroleumVatByIndex = new Map<
+      number,
+      { code?: string | null; name?: string | null }
+    >()
+    items.forEach((item, index) => {
+      if (!item.petroleum_product_id) return
+      const product = petroleumProducts.find((p) => p.id === item.petroleum_product_id)
+      if (product) {
+        petroleumVatByIndex.set(index, { code: product.code, name: product.name })
+      }
+    })
+    const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex, effectiveDate)
+
     const taxCalculationResult = calculateTaxes(
-      lineItems,
+      taxableLineItems,
       businessCountry,
       effectiveDate,
       true // tax-inclusive pricing
     )
 
-    baseSubtotal = taxCalculationResult.subtotal_excl_tax
-    total = taxCalculationResult.total_incl_tax
+    baseSubtotal = taxCalculationResult.subtotal_excl_tax + exemptPetroleumSubtotal
+    total = taxCalculationResult.total_incl_tax + exemptPetroleumSubtotal
     tax = taxCalculationResult.tax_total
     legacyTaxAmounts = getLegacyTaxAmounts(taxCalculationResult)
   }

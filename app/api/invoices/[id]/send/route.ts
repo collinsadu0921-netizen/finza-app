@@ -18,6 +18,7 @@ import { checkAccountingReadiness } from "@/lib/accounting/readiness"
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { enforceServiceIndustryFinancialWrite } from "@/lib/serviceWorkspace/enforceServiceIndustryFinancialWrite"
 import { fireAfterAccountingPost } from "@/lib/server/fireAfterAccountingPost"
+import { hasDueSpt } from "@/lib/tax/petroleumVat"
 
 /** Performs the SEND transition: status → 'sent', assign invoice_number if missing, update DB. Triggers trigger_auto_post_invoice. */
 async function performSendTransition(
@@ -182,7 +183,8 @@ export async function POST(
           unit_price,
           line_subtotal,
           petroleum_calculation_status,
-          petroleum_charge_treatment
+          petroleum_charge_treatment,
+          petroleum_levies
         )
       `
       )
@@ -222,6 +224,26 @@ export async function POST(
               "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
             message: "Petroleum levy unresolved",
             code: "PETROLEUM_LEVY_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
+
+      // Act 879 s.1(2): SPT is due on each OMC supply. No invoice-side SPT
+      // liability posting or batch linkage exists, so issuance fails closed.
+      const petroleumSptDue = (
+        Array.isArray(invoice.invoice_items) ? invoice.invoice_items : []
+      ).some((item: { petroleum_levies?: unknown }) =>
+        hasDueSpt(item.petroleum_levies as any)
+      )
+      if (petroleumSptDue) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Special Petroleum Tax is due on this petroleum supply, but no verified invoice-side SPT liability posting or approved batch linkage exists. Keep the invoice in draft until an approved SPT accounting policy and batch linkage are configured.",
+            message: "SPT accounting unresolved",
+            code: "PETROLEUM_SPT_ACCOUNTING_UNRESOLVED",
           },
           { status: 422 }
         )

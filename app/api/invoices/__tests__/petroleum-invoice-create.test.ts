@@ -30,6 +30,10 @@ jest.mock("@/lib/invoices/petroleumLevy", () => {
   const actual = jest.requireActual("@/lib/invoices/petroleumLevy") as Record<string, unknown>
   return { ...actual, calculateInvoicePetroleumLine: jest.fn() }
 })
+jest.mock("@/lib/tax/ghanaTaxScheduleMetadata", () => ({
+  enrichGhanaTaxResultWithScheduleMetadata: (result: unknown) => result,
+  fetchGhanaEvatLevyScheduleMetadataMap: jest.fn(async () => new Map()),
+}))
 
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { getCurrentBusiness } from "@/lib/business"
@@ -180,6 +184,41 @@ function petroleumResult(status: "ready" | "legal_confirmation_required") {
   }
 }
 
+function petroleumResultWithSpt() {
+  const base = petroleumResult("ready")
+  return {
+    ok: true as const,
+    value: {
+      ...base.value,
+      components: [
+        ...base.value.components,
+        {
+          component_code: "SPT",
+          component_name: "Special Petroleum Tax",
+          classification: "statutory_tax",
+          applicability_status: "required" as const,
+          applicability_id: "app-spt",
+          rule_id: "rule-spt",
+          rule_version: 1,
+          calculation_basis: "per_unit_fixed",
+          basis_unit: "litres",
+          fixed_amount: "15.00",
+          rate_percent: null,
+          quantity: "1000.000000",
+          unit: "litres",
+          calculated_amount: "15000.00",
+          supplier_reported_amount: null,
+          difference: null,
+          status: "ready" as const,
+          issues: [],
+          source_reference: null,
+        },
+      ],
+      calculated_total: "16930.00",
+    },
+  }
+}
+
 describe("POST /api/invoices/create — petroleum disclosure", () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -266,5 +305,53 @@ describe("POST /api/invoices/create — petroleum disclosure", () => {
     expect(calculateInvoicePetroleumLine).not.toHaveBeenCalled()
     expect(itemInsert?.[0].petroleum_product_id).toBeUndefined()
     expect(Number(invoiceInsert?.total)).toBe(500)
+  })
+
+  it("does not charge VAT/NHIL/GETFund on an exempt petrol line", async () => {
+    const response = await POST(request({ ...BASE, apply_taxes: true }))
+    expect(response.status).toBe(201)
+    expect(Number(invoiceInsert?.total)).toBe(115000)
+    expect(Number(invoiceInsert?.subtotal)).toBe(115000)
+    expect(Number(invoiceInsert?.total_tax)).toBe(0)
+    expect(itemInsert?.[0]).toMatchObject({ petroleum_vat_treatment: "exempt" })
+  })
+
+  it("keeps ordinary VAT on a mixed invoice while exempting fuel", async () => {
+    const response = await POST(
+      request({
+        ...BASE,
+        apply_taxes: true,
+        items: [
+          ...BASE.items,
+          { description: "Consulting", qty: 1, unit_price: 1000, discount_amount: 0 },
+        ],
+      })
+    )
+    expect(response.status).toBe(201)
+    const total = Number(invoiceInsert?.total)
+    const subtotal = Number(invoiceInsert?.subtotal)
+    const totalTax = Number(invoiceInsert?.total_tax)
+    expect(total).toBe(116000)
+    expect(totalTax).toBeGreaterThan(0)
+    // 20% would be 200 on the taxable 1,000; tax on the 115,000 fuel must not appear.
+    expect(totalTax).toBeLessThan(200)
+    expect(subtotal + totalTax).toBeCloseTo(116000, 2)
+    expect(subtotal).toBeGreaterThan(115000)
+    expect(subtotal).toBeLessThan(116000)
+  })
+
+  it("blocks issuing a petroleum invoice while SPT accounting is unresolved", async () => {
+    ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(petroleumResultWithSpt())
+    const response = await POST(request({ ...BASE, status: "sent" }))
+    expect(response.status).toBe(422)
+    expect((await response.json()).code).toBe("PETROLEUM_SPT_ACCOUNTING_UNRESOLVED")
+    expect(invoiceInsert).toBeNull()
+  })
+
+  it("still allows a draft with SPT due", async () => {
+    ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(petroleumResultWithSpt())
+    const response = await POST(request({ ...BASE, status: "draft" }))
+    expect(response.status).toBe(201)
+    expect(invoiceInsert?.status).toBe("draft")
   })
 })

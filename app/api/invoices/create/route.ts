@@ -28,6 +28,10 @@ import {
   isPetroleumLevyResolved,
   toInvoicePetroleumItemColumns,
 } from "@/lib/invoices/petroleumLevy"
+import {
+  hasDueSpt,
+  splitInvoiceLinesForPetroleumVat,
+} from "@/lib/tax/petroleumVat"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 
 export async function POST(request: NextRequest) {
@@ -241,6 +245,94 @@ export async function POST(request: NextRequest) {
     const finalPaymentTerms = payment_terms || invoiceSettings?.default_payment_terms || null
     const finalFooterMessage = footer_message || invoiceSettings?.default_footer_message || null
 
+    // Petroleum lines: statutory disclosure only. Levies are treated as
+    // included in the commercial selling price and never change the total.
+    // Calculated before tax so the VAT exemption can be applied to their value.
+    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    if (Array.isArray(items)) {
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index] as Record<string, unknown>
+        const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
+        if (!petroleumProductId) continue
+        if (
+          item.petroleum_charge_treatment !== undefined &&
+          item.petroleum_charge_treatment !== null &&
+          item.petroleum_charge_treatment !== "included"
+        ) {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                "Separately charging petroleum levies on a customer invoice is not enabled. No approved policy or accounting integration currently supports it.",
+              code: "PETROLEUM_INVOICE_TREATMENT_UNVERIFIED",
+            },
+            { status: 422 }
+          )
+        }
+        const lineTotal =
+          Math.round(
+            ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
+              (Number(item.discount_amount) || 0)) *
+              100
+          ) / 100
+        const levied = await calculateInvoicePetroleumLine(supabase, business_id, {
+          productId: petroleumProductId,
+          quantity: item.qty as string | number,
+          transactionDate: issue_date,
+          lineTotal,
+        })
+        if (!levied.ok) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: levied.error,
+              code: levied.code,
+              item_index: index,
+            },
+            { status: levied.status }
+          )
+        }
+        petroleumByIndex.set(index, levied.value)
+      }
+    }
+    const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
+      (result) => !isPetroleumLevyResolved(result.status)
+    )
+    if ((status || "draft") !== "draft" && petroleumUnresolved) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "This invoice has a petroleum levy line that is not verified. Save it as a draft until the statutory configuration is resolved.",
+          code: "PETROLEUM_LEVY_UNRESOLVED",
+          petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
+            (result) => result.issues
+          ),
+        },
+        { status: 422 }
+      )
+    }
+
+    // Act 879 s.1(2): the OMC must charge SPT on each supply. The existing
+    // batch workflow is the only verified SPT recognition path and requires an
+    // approved policy plus a batch review. No customer-invoice SPT posting
+    // path or invoice-to-batch linkage exists, so posting the full price to
+    // revenue would omit a legally due liability. Fail closed instead.
+    const petroleumSptDue = Array.from(petroleumByIndex.values()).some((result) =>
+      hasDueSpt(result.components)
+    )
+    if ((status || "draft") !== "draft" && petroleumSptDue) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Special Petroleum Tax is due on this petroleum supply, but no verified invoice-side SPT liability posting or approved batch linkage exists. Keep the invoice in draft until an approved SPT accounting policy and batch linkage are configured.",
+          code: "PETROLEUM_SPT_ACCOUNTING_UNRESOLVED",
+        },
+        { status: 422 }
+      )
+    }
+
     // Prepare line items for tax calculation
     const lineItems = items.map((item: any) => ({
       quantity: Number(item.qty) || 0,
@@ -271,6 +363,24 @@ export async function POST(request: NextRequest) {
       ? new Date().toISOString().split('T')[0]
       : (issue_date || new Date().toISOString().split('T')[0])
 
+    // Ghana hydrocarbon products in Act 1151 First Schedule para 15 are
+    // exempt supplies (and therefore NHIL/GETFund exempt). Run the existing
+    // tax engine only on the taxable lines; add the exempt petroleum value
+    // back to the invoice subtotal and total without any tax.
+    const petroleumVatByIndex = new Map<
+      number,
+      { code?: string | null; name?: string | null }
+    >()
+    for (const [index, result] of petroleumByIndex) {
+      petroleumVatByIndex.set(index, { code: result.product_code, name: result.product_name })
+    }
+    const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
+      splitInvoiceLinesForPetroleumVat(
+        lineItems,
+        petroleumVatByIndex,
+        effectiveDateForCalculation
+      )
+
     // Calculate taxes using canonical tax engine (tax-inclusive mode)
     const jurisdiction = countryCode
     if (!jurisdiction) {
@@ -290,7 +400,7 @@ export async function POST(request: NextRequest) {
         taxInclusive: true, // Invoices always use tax-inclusive pricing
       }
       
-      taxResult = getCanonicalTaxResultFromLineItems(lineItems, config)
+      taxResult = getCanonicalTaxResultFromLineItems(taxableLineItems, config)
 
       // Phase 2A: attach GRA levy schedule metadata to lines (GH only); never changes amounts or totals.
       if (jurisdiction === "GH") {
@@ -300,9 +410,12 @@ export async function POST(request: NextRequest) {
         taxResult = enrichGhanaTaxResultWithScheduleMetadata(taxResult, scheduleMap)
       }
 
-      // Persist canonical values (rounded to 2dp)
-      baseSubtotal = Math.round(taxResult.base_amount * 100) / 100
-      invoiceTotal = Math.round(taxResult.total_amount * 100) / 100
+      // Persist canonical values (rounded to 2dp). The exempt petroleum value
+      // is added at face value because no VAT/NHIL/GETFund applies to it.
+      baseSubtotal =
+        Math.round((taxResult.base_amount + exemptPetroleumSubtotal) * 100) / 100
+      invoiceTotal =
+        Math.round((taxResult.total_amount + exemptPetroleumSubtotal) * 100) / 100
 
       // Derive legacy columns from canonical tax lines (no rate logic, no cutoff logic, no country branching)
       legacyTaxColumns = deriveLegacyTaxColumnsFromTaxLines(taxResult.lines)
@@ -382,73 +495,6 @@ export async function POST(request: NextRequest) {
     } catch (tokenError) {
       // Fallback if RPC function doesn't exist
       publicToken = Buffer.from(`${business_id}-${Date.now()}`).toString("base64url")
-    }
-
-    // Petroleum lines: statutory disclosure only. Levies are treated as
-    // included in the commercial selling price and never change the total.
-    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
-    if (Array.isArray(items)) {
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index] as Record<string, unknown>
-        const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
-        if (!petroleumProductId) continue
-        if (
-          item.petroleum_charge_treatment !== undefined &&
-          item.petroleum_charge_treatment !== null &&
-          item.petroleum_charge_treatment !== "included"
-        ) {
-          return NextResponse.json(
-            {
-              success: false,
-              error:
-                "Separately charging petroleum levies on a customer invoice is not enabled. No approved policy or accounting integration currently supports it.",
-              code: "PETROLEUM_INVOICE_TREATMENT_UNVERIFIED",
-            },
-            { status: 422 }
-          )
-        }
-        const lineTotal =
-          Math.round(
-            ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
-              (Number(item.discount_amount) || 0)) *
-              100
-          ) / 100
-        const levied = await calculateInvoicePetroleumLine(supabase, business_id, {
-          productId: petroleumProductId,
-          quantity: item.qty as string | number,
-          transactionDate: issue_date,
-          lineTotal,
-        })
-        if (!levied.ok) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: levied.error,
-              code: levied.code,
-              item_index: index,
-            },
-            { status: levied.status }
-          )
-        }
-        petroleumByIndex.set(index, levied.value)
-      }
-    }
-    const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
-      (result) => !isPetroleumLevyResolved(result.status)
-    )
-    if (status === "sent" && petroleumUnresolved) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            "This invoice has a petroleum levy line that is not verified. Save it as a draft until the statutory configuration is resolved.",
-          code: "PETROLEUM_LEVY_UNRESOLVED",
-          petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
-            (result) => result.issues
-          ),
-        },
-        { status: 422 }
-      )
     }
 
     // Prepare invoice data with validated numeric values

@@ -26,6 +26,10 @@ import {
   isPetroleumLevyResolved,
   toInvoicePetroleumItemColumns,
 } from "@/lib/invoices/petroleumLevy"
+import {
+  hasDueSpt,
+  splitInvoiceLinesForPetroleumVat,
+} from "@/lib/tax/petroleumVat"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 import {
   lineFulfilledQuantity,
@@ -627,6 +631,23 @@ export async function PUT(
         )
       }
 
+      // Act 879 s.1(2): SPT is due on each OMC supply. No invoice-side SPT
+      // posting or batch linkage exists, so issuance must fail closed rather
+      // than credit the SPT-bearing price wholly to revenue.
+      const petroleumSptDue = Array.from(petroleumByIndex.values()).some((result) =>
+        hasDueSpt(result.components)
+      )
+      if (petroleumSptDue && status !== undefined && status !== "draft") {
+        return NextResponse.json(
+          {
+            error:
+              "Special Petroleum Tax is due on this petroleum supply, but no verified invoice-side SPT liability posting or approved batch linkage exists. Keep the invoice in draft until an approved SPT accounting policy and batch linkage are configured.",
+            code: "PETROLEUM_SPT_ACCOUNTING_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
+
       // Prepare line items for tax calculation
       const lineItems = items.map((item: any) => ({
         quantity: Number(item.qty) || 0,
@@ -642,6 +663,22 @@ export async function PUT(
         ? existingInvoice.sent_at
         : (issue_date || (existingInvoice as any).issue_date || new Date().toISOString().split("T")[0])
       const effectiveDateStr = String(effectiveDate).split("T")[0]
+
+      // Ghana hydrocarbon products in Act 1151 First Schedule para 15 are
+      // exempt supplies (and therefore NHIL/GETFund exempt). Run the existing
+      // tax engine only on taxable lines and add exempt petroleum at face value.
+      const petroleumVatByIndex = new Map<
+        number,
+        { code?: string | null; name?: string | null }
+      >()
+      for (const [index, result] of petroleumByIndex) {
+        petroleumVatByIndex.set(index, {
+          code: result.product_code,
+          name: result.product_name,
+        })
+      }
+      const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
+        splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex, effectiveDateStr)
 
       // Get business country for tax calculation
       const { data: business } = await supabase
@@ -660,14 +697,14 @@ export async function PUT(
       if (shouldApplyTaxes) {
         // Calculate taxes using shared tax engine (tax-inclusive mode)
         taxCalculationResult = calculateTaxes(
-          lineItems,
+          taxableLineItems,
           business?.address_country,
           effectiveDateStr,
           true // tax-inclusive pricing
         )
 
-        baseSubtotal = taxCalculationResult.subtotal_excl_tax
-        invoiceTotal = taxCalculationResult.total_incl_tax
+        baseSubtotal = taxCalculationResult.subtotal_excl_tax + exemptPetroleumSubtotal
+        invoiceTotal = taxCalculationResult.total_incl_tax + exemptPetroleumSubtotal
         legacyTaxAmounts = getLegacyTaxAmounts(taxCalculationResult)
 
         // Derive legacy Ghana tax columns from tax_lines
@@ -779,9 +816,10 @@ export async function PUT(
     ) {
       const { data: storedPetroleumLines } = await supabase
         .from("invoice_items")
-        .select("petroleum_calculation_status, petroleum_charge_treatment")
+        .select("petroleum_calculation_status, petroleum_charge_treatment, petroleum_levies")
         .eq("invoice_id", invoiceId)
-      const unresolved = (Array.isArray(storedPetroleumLines) ? storedPetroleumLines : []).some(
+      const storedRows = Array.isArray(storedPetroleumLines) ? storedPetroleumLines : []
+      const unresolved = storedRows.some(
         (row: {
           petroleum_calculation_status?: string | null
           petroleum_charge_treatment?: string | null
@@ -796,6 +834,19 @@ export async function PUT(
             error:
               "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
             code: "PETROLEUM_LEVY_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
+      const storedSptDue = storedRows.some((row: { petroleum_levies?: unknown }) =>
+        hasDueSpt(row.petroleum_levies as any)
+      )
+      if (storedSptDue) {
+        return NextResponse.json(
+          {
+            error:
+              "Special Petroleum Tax is due on this petroleum supply, but no verified invoice-side SPT liability posting or approved batch linkage exists. Keep the invoice in draft until an approved SPT accounting policy and batch linkage are configured.",
+            code: "PETROLEUM_SPT_ACCOUNTING_UNRESOLVED",
           },
           { status: 422 }
         )

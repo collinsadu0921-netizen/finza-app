@@ -8,6 +8,7 @@ import ProtectedLayout from "@/components/ProtectedLayout"
 import { NativeSelect } from "@/components/ui/NativeSelect"
 import { MenuSelect, type MenuSelectOption } from "@/components/ui/MenuSelect"
 import PetroleumInvoiceLine from "@/components/invoices/PetroleumInvoiceLine"
+import { splitInvoiceLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 
 const FragmentWrapper = ({ children }: { children: React.ReactNode }) => <>{children}</>
 import { getCurrentBusiness, getSelectedBusinessId } from "@/lib/business"
@@ -52,6 +53,7 @@ type InvoiceItem = {
   discount_amount?: number
   _rawDiscount?: string
   petroleum_product_id?: string | null
+  petroleum_product_code?: string | null
   petroleum_calculation_status?: string | null
 }
 
@@ -427,6 +429,7 @@ function InvoiceEditPageContent() {
             discount_value: Number(item.discount_amount ?? 0),
             discount_amount: Number(item.discount_amount ?? 0),
             petroleum_product_id: item.petroleum_product_id ?? null,
+            petroleum_product_code: item.petroleum_product_code ?? null,
             petroleum_calculation_status: item.petroleum_calculation_status ?? null,
           }
 
@@ -591,6 +594,7 @@ function InvoiceEditPageContent() {
             material_id: null,
             _lineKind: "service" as const,
             petroleum_product_id: petroleum.id,
+            petroleum_product_code: petroleum.code,
             description: item.description?.trim() ? item.description : petroleum.name,
           }
         })
@@ -877,16 +881,34 @@ function InvoiceEditPageContent() {
   let legacyTaxAmounts: ReturnType<typeof getLegacyTaxAmounts> | null = null
 
   if (applyGhanaTax && items.length > 0 && subtotal > 0) {
+    // Act 1151 First Schedule para 15 petroleum products are VAT/NHIL/
+    // GETFund exempt. Tax only the ordinary lines and add the exempt fuel
+    // value back at face value.
+    const petroleumVatByIndex = new Map<
+      number,
+      { code?: string | null; name?: string | null }
+    >()
+    items.forEach((item, index) => {
+      if (!item.petroleum_product_id) return
+      const product = petroleumProducts.find((p) => p.id === item.petroleum_product_id)
+      petroleumVatByIndex.set(index, {
+        code: product?.code ?? item.petroleum_product_code ?? null,
+        name: product?.name ?? null,
+      })
+    })
+    const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex, effectiveDate)
+
     // Always treat entered prices as tax-inclusive
     const taxCalculationResult = calculateTaxes(
-      lineItems,
+      taxableLineItems,
       businessCountry,
       effectiveDate,
       true // tax-inclusive pricing
     )
     
-    baseSubtotal = taxCalculationResult.subtotal_excl_tax || 0
-    total = taxCalculationResult.total_incl_tax || subtotal
+    baseSubtotal = (taxCalculationResult.subtotal_excl_tax || 0) + exemptPetroleumSubtotal
+    total = (taxCalculationResult.total_incl_tax || subtotal) + exemptPetroleumSubtotal
     tax = taxCalculationResult.tax_total || 0
     legacyTaxAmounts = getLegacyTaxAmounts(taxCalculationResult)
   }

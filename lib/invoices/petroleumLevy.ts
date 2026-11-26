@@ -20,6 +20,7 @@ import {
 } from "@/lib/bills/petroleumLevy"
 import { loadCalculationConfiguration } from "@/lib/service/petroleumTax/calculation/resolveConfiguration"
 import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
+import { isGhanaPetroleumVatExempt } from "@/lib/tax/petroleumVat"
 
 export type InvoicePetroleumLineInput = {
   productId: string
@@ -72,6 +73,12 @@ export function toInvoicePetroleumItemColumns(
     petroleum_transaction_date: result.transaction_date,
     petroleum_charge_treatment: "included",
     petroleum_calculation_status: result.status,
+    petroleum_vat_treatment: isGhanaPetroleumVatExempt(
+      { code: result.product_code, name: result.product_name },
+      result.transaction_date
+    )
+      ? "exempt"
+      : "taxable",
     petroleum_levies: result.components,
     petroleum_calculated_total: result.calculated_total,
     petroleum_payable_levy_total: null,

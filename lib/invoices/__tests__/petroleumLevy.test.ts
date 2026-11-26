@@ -228,6 +228,7 @@ describe("customer invoice petroleum adapter", () => {
     if (!result.ok) throw new Error("expected success")
     const columns = toInvoicePetroleumItemColumns(result.value)
     expect(columns.petroleum_charge_treatment).toBe("included")
+    expect(columns.petroleum_vat_treatment).toBe("exempt")
     expect(columns.petroleum_payable_levy_total).toBeNull()
     expect(columns.petroleum_calculation_version).toBe(1)
     expect(columns.petroleum_product_id).toBe(PRODUCT.id)

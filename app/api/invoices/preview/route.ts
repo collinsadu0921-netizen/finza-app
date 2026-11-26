@@ -12,6 +12,7 @@ import {
   calculateInvoicePetroleumLine,
   toDocumentPetroleumDisclosure,
 } from "@/lib/invoices/petroleumLevy"
+import { splitInvoiceLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 
 export async function POST(request: NextRequest) {
   try {
@@ -110,6 +111,41 @@ export async function POST(request: NextRequest) {
 
     // Calculate totals using new tax engine
     // For preview (unsaved invoice), use issue_date as effective date
+    // Ghana hydrocarbon products in Act 1151 First Schedule para 15 are
+    // exempt supplies. Resolve the product classification server-side and run
+    // the existing tax engine only on the taxable lines.
+    const petroleumIds = Array.from(
+      new Set(
+        (items || [])
+          .map((item: any) => (item.petroleum_product_id ? String(item.petroleum_product_id) : ""))
+          .filter(Boolean)
+      )
+    )
+    const petroleumByIndex = new Map<
+      number,
+      { code?: string | null; name?: string | null }
+    >()
+    if (petroleumIds.length > 0) {
+      const { data: petroleumProducts } = await supabase
+        .from("petroleum_products")
+        .select("id, code, name")
+        .in("id", petroleumIds)
+      const byId = new Map(
+        (Array.isArray(petroleumProducts) ? petroleumProducts : []).map((product: any) => [
+          String(product.id),
+          product,
+        ])
+      )
+      ;(items || []).forEach((item: any, index: number) => {
+        const product = byId.get(String(item.petroleum_product_id ?? ""))
+        if (product) {
+          petroleumByIndex.set(index, { code: product.code, name: product.name })
+        }
+      })
+    }
+    const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumByIndex, issue_date)
+
     let subtotal = 0
     let total = 0
     let totalTax = 0
@@ -117,15 +153,15 @@ export async function POST(request: NextRequest) {
 
     if (apply_taxes && lineItems.length > 0) {
       taxCalculationResult = calculateTaxes(
-        lineItems,
+        taxableLineItems,
         businessRow?.address_country,
         issue_date, // Use issue_date for preview (invoice hasn't been sent yet)
         true // tax-inclusive pricing
       )
       
-      subtotal = taxCalculationResult.subtotal_excl_tax
+      subtotal = taxCalculationResult.subtotal_excl_tax + exemptPetroleumSubtotal
       totalTax = taxCalculationResult.tax_total
-      total = taxCalculationResult.total_incl_tax
+      total = taxCalculationResult.total_incl_tax + exemptPetroleumSubtotal
     } else {
       // No taxes applied
       subtotal = lineItems.reduce((sum: number, item: any) => {
