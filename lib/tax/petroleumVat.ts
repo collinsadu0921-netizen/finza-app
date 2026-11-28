@@ -1,111 +1,40 @@
 /**
- * Ghana VAT classification for petroleum hydrocarbon products.
+ * Petroleum VAT treatment helpers for the invoice tax split.
  *
- * Value Added Tax Act, 2025 (Act 1151), section 35 and First Schedule
- * paragraph 15 (commenced 1 January 2026) exempt:
- *
- *   "A supply of crude oil and the following hydrocarbon products:
- *    (a) petrol; (b) diesel; (c) liquefied petroleum gas; (d) kerosene;
- *    (e) residual fuel oil; and (f) natural petroleum gas."
- *
- * GRA guidance confirms that supplies exempt from VAT are also exempt from
- * NHIL and GETFund. The same products were already listed as exempt under the
- * Value Added Tax Act, 2013 (Act 870).
- *
- * This module only classifies a product for the existing tax engine. It does
- * not calculate a rate and does not hardcode a statutory amount. Unknown
- * products remain taxable so ordinary VAT rules continue to apply.
+ * Statutory classification is deliberately NOT inferred from product names or
+ * codes here. The authoritative source is the tenant-approved, effective-dated
+ * `petroleum_vat_product_classifications` row resolved by the invoice adapter.
+ * This module only maps an already-resolved treatment to taxable/non-taxable.
  */
 
-/** Act 870 already exempted these products; Act 1151 restates the exemption. */
-export const GHANA_PETROLEUM_VAT_EXEMPT_FROM = "2014-01-01"
+export type PetroleumVatTreatment =
+  | "standard"
+  | "zero_rated"
+  | "exempt"
+  | "out_of_scope"
 
-const EXEMPT_PRODUCT_CODES = new Set([
-  "PMS",
-  "AGO",
-  "LPG",
-  "KERO",
-  "KEROSENE",
-  "ATK",
-  "RFO",
-  "RESIDUAL_FUEL_OIL",
-  "NPG",
-  "NATURAL_PETROLEUM_GAS",
-  "CRUDE",
-  "CRUDE_OIL",
+const PETROLEUM_VAT_TREATMENTS = new Set<string>([
+  "standard",
+  "zero_rated",
+  "exempt",
+  "out_of_scope",
 ])
 
-/**
- * Whole-word/phrase matches avoid treating "petroleum jelly" or a lubricant
- * as the exempt hydrocarbon products listed in the First Schedule.
- */
-const EXEMPT_PRODUCT_NAME_PATTERNS: RegExp[] = [
-  /\bpetrol\b/,
-  /\bgasoline\b/,
-  /\bpremium motor spirit\b/,
-  /\bdiesel\b/,
-  /\bautomotive gas oil\b/,
-  /\bliquefied petroleum gas\b/,
-  /\blpg\b/,
-  /\bkerosene\b/,
-  /\baviation turbine kerosene\b/,
-  /\bresidual fuel oil\b/,
-  /\bnatural petroleum gas\b/,
-  /\bcrude oil\b/,
-]
-
-function normalizeCode(code: string | null | undefined): string {
-  return String(code ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-}
-
-function normalizeName(name: string | null | undefined): string {
-  return String(name ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, " ")
-}
-
-function isIsoDate(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value)
+export function isPetroleumVatTreatment(
+  value: unknown
+): value is PetroleumVatTreatment {
+  return typeof value === "string" && PETROLEUM_VAT_TREATMENTS.has(value)
 }
 
 /**
- * True when the product is a First Schedule paragraph 15 hydrocarbon product
- * and the supply date is inside the exemption period.
- *
- * Fails closed for an invalid date or unknown product: the line remains
- * taxable rather than silently omitting VAT.
+ * `taxable` is accepted only as a legacy value on rows created before Fix 02.
+ * New rows must use `standard`.
  */
-export function isGhanaPetroleumVatExempt(
-  product: { code?: string | null; name?: string | null } | null | undefined,
-  effectiveDate: string | null | undefined
+export function isPetroleumVatTreatmentTaxable(
+  value: string | null | undefined
 ): boolean {
-  if (!product) return false
-  const date = String(effectiveDate ?? "").slice(0, 10)
-  if (!isIsoDate(date) || date < GHANA_PETROLEUM_VAT_EXEMPT_FROM) return false
-
-  const code = normalizeCode(product.code)
-  if (code && EXEMPT_PRODUCT_CODES.has(code)) return true
-
-  const name = normalizeName(product.name)
-  if (name && EXEMPT_PRODUCT_NAME_PATTERNS.some((pattern) => pattern.test(name))) {
-    return true
-  }
-  return false
-}
-
-/** Component codes used for Special Petroleum Tax in the existing engine. */
-export function isSptComponentCode(code: string | null | undefined): boolean {
-  const normalized = normalizeCode(code)
-  return (
-    normalized === "SPT" ||
-    normalized.startsWith("SPT_") ||
-    normalized.includes("SPECIAL_PETROLEUM")
-  )
+  if (value == null) return true
+  return value === "standard" || value === "taxable"
 }
 
 export type PetroleumVatLine = {
@@ -115,23 +44,23 @@ export type PetroleumVatLine = {
 }
 
 /**
- * Split invoice lines into the ordinary VAT base and exempt petroleum value.
- * The existing Ghana tax engine is then run only on the taxable lines, so
- * VAT/NHIL/GETFund are never charged on exempt petrol or diesel while mixed
- * invoices keep ordinary tax on their non-petroleum lines.
+ * Split invoice lines into the ordinary VAT base and non-taxable petroleum
+ * value using the treatments already resolved from approved configuration.
+ *
+ * A missing treatment is treated as taxable for display safety. The server
+ * create/update path blocks missing approved classifications, so this fallback
+ * never silently exempts a petroleum line.
  */
 export function splitInvoiceLinesForPetroleumVat<T extends PetroleumVatLine>(
   lineItems: T[],
-  petroleumByIndex: Map<number, { code?: string | null; name?: string | null }>,
-  effectiveDate: string
+  treatmentByIndex: Map<number, string | null | undefined>
 ): { taxableLineItems: T[]; exemptSubtotal: number } {
   const taxableLineItems: T[] = []
   let exemptSubtotal = 0
 
   lineItems.forEach((line, index) => {
-    const product = petroleumByIndex.get(index)
-    const exempt = product ? isGhanaPetroleumVatExempt(product, effectiveDate) : false
-    if (!exempt) {
+    const treatment = treatmentByIndex.get(index)
+    if (isPetroleumVatTreatmentTaxable(treatment)) {
       taxableLineItems.push(line)
       return
     }
@@ -145,6 +74,20 @@ export function splitInvoiceLinesForPetroleumVat<T extends PetroleumVatLine>(
   })
 
   return { taxableLineItems, exemptSubtotal }
+}
+
+/** Component codes used for Special Petroleum Tax in the existing engine. */
+export function isSptComponentCode(code: string | null | undefined): boolean {
+  const normalized = String(code ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+  return (
+    normalized === "SPT" ||
+    normalized.startsWith("SPT_") ||
+    normalized.includes("SPECIAL_PETROLEUM")
+  )
 }
 
 export type PetroleumSptComponent = {

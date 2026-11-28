@@ -23,11 +23,14 @@ import {
 } from "@/lib/invoices/validateInvoiceLineMaterials"
 import {
   calculateInvoicePetroleumLine,
+  hasConflictingProductIdentity,
   isPetroleumLevyResolved,
   toInvoicePetroleumItemColumns,
+  type InvoicePetroleumVatClassification,
 } from "@/lib/invoices/petroleumLevy"
 import {
   hasDueSpt,
+  isPetroleumVatTreatment,
   splitInvoiceLinesForPetroleumVat,
 } from "@/lib/tax/petroleumVat"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
@@ -37,6 +40,11 @@ import {
   remainingToFulfilQuantity,
   returnableQuantity,
 } from "@/lib/invoices/invoiceMaterialReturnUi"
+
+type InvoicePetroleumLine = {
+  result: PetroleumLevyResult
+  vat: InvoicePetroleumVatClassification
+}
 
 export async function GET(
   request: NextRequest,
@@ -551,7 +559,7 @@ export async function PUT(
     let materialValidationForItems: Awaited<ReturnType<typeof validateInvoiceLineMaterials>> | null =
       null
 
-    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    const petroleumByIndex = new Map<number, InvoicePetroleumLine>()
     let petroleumUnresolved = false
 
     if (items && items.length > 0) {
@@ -576,6 +584,17 @@ export async function PUT(
         const item = items[index] as Record<string, unknown>
         const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
         if (!petroleumProductId) continue
+        if (hasConflictingProductIdentity(item)) {
+          return NextResponse.json(
+            {
+              error:
+                "A line cannot combine a petroleum product with an ordinary product, service or material. Keep one authoritative product identity per line.",
+              code: "PETROLEUM_IDENTITY_CONFLICT",
+              item_index: index,
+            },
+            { status: 422 }
+          )
+        }
         if (
           item.petroleum_charge_treatment !== undefined &&
           item.petroleum_charge_treatment !== null &&
@@ -608,10 +627,10 @@ export async function PUT(
             { status: levied.status }
           )
         }
-        petroleumByIndex.set(index, levied.value)
+        petroleumByIndex.set(index, { result: levied.value, vat: levied.vat })
       }
       petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
-        (result) => !isPetroleumLevyResolved(result.status)
+        (entry) => !isPetroleumLevyResolved(entry.result.status)
       )
       if (
         petroleumUnresolved &&
@@ -624,7 +643,7 @@ export async function PUT(
               "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
             code: "PETROLEUM_LEVY_UNRESOLVED",
             petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
-              (result) => result.issues
+              (entry) => entry.result.issues
             ),
           },
           { status: 422 }
@@ -634,8 +653,8 @@ export async function PUT(
       // Act 879 s.1(2): SPT is due on each OMC supply. No invoice-side SPT
       // posting or batch linkage exists, so issuance must fail closed rather
       // than credit the SPT-bearing price wholly to revenue.
-      const petroleumSptDue = Array.from(petroleumByIndex.values()).some((result) =>
-        hasDueSpt(result.components)
+      const petroleumSptDue = Array.from(petroleumByIndex.values()).some((entry) =>
+        hasDueSpt(entry.result.components)
       )
       if (petroleumSptDue && status !== undefined && status !== "draft") {
         return NextResponse.json(
@@ -664,21 +683,14 @@ export async function PUT(
         : (issue_date || (existingInvoice as any).issue_date || new Date().toISOString().split("T")[0])
       const effectiveDateStr = String(effectiveDate).split("T")[0]
 
-      // Ghana hydrocarbon products in Act 1151 First Schedule para 15 are
-      // exempt supplies (and therefore NHIL/GETFund exempt). Run the existing
-      // tax engine only on taxable lines and add exempt petroleum at face value.
-      const petroleumVatByIndex = new Map<
-        number,
-        { code?: string | null; name?: string | null }
-      >()
-      for (const [index, result] of petroleumByIndex) {
-        petroleumVatByIndex.set(index, {
-          code: result.product_code,
-          name: result.product_name,
-        })
+      // The approved classification resolved for each petroleum line is the
+      // only authority for its VAT treatment; product names are not used.
+      const petroleumVatByIndex = new Map<number, string>()
+      for (const [index, entry] of petroleumByIndex) {
+        petroleumVatByIndex.set(index, entry.vat.treatment)
       }
       const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
-        splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex, effectiveDateStr)
+        splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex)
 
       // Get business country for tax calculation
       const { data: business } = await supabase
@@ -816,7 +828,9 @@ export async function PUT(
     ) {
       const { data: storedPetroleumLines } = await supabase
         .from("invoice_items")
-        .select("petroleum_calculation_status, petroleum_charge_treatment, petroleum_levies")
+        .select(
+          "petroleum_product_id, petroleum_calculation_status, petroleum_charge_treatment, petroleum_levies, petroleum_vat_classification_id, petroleum_vat_treatment"
+        )
         .eq("invoice_id", invoiceId)
       const storedRows = Array.isArray(storedPetroleumLines) ? storedPetroleumLines : []
       const unresolved = storedRows.some(
@@ -834,6 +848,26 @@ export async function PUT(
             error:
               "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
             code: "PETROLEUM_LEVY_UNRESOLVED",
+          },
+          { status: 422 }
+        )
+      }
+      const storedVatUnresolved = storedRows.some(
+        (row: {
+          petroleum_product_id?: string | null
+          petroleum_vat_classification_id?: string | null
+          petroleum_vat_treatment?: string | null
+        }) =>
+          row.petroleum_product_id != null &&
+          (!row.petroleum_vat_classification_id ||
+            !isPetroleumVatTreatment(row.petroleum_vat_treatment))
+      )
+      if (storedVatUnresolved) {
+        return NextResponse.json(
+          {
+            error:
+              "This invoice has a petroleum line without an approved VAT classification. Keep it in draft until the classification is configured.",
+            code: "PETROLEUM_VAT_CLASSIFICATION_UNRESOLVED",
           },
           { status: 422 }
         )
@@ -995,7 +1029,12 @@ export async function PUT(
         validMaterialIds
       ).map((row, index) => {
         const levied = petroleumByIndex.get(index)
-        return levied ? { ...row, ...toInvoicePetroleumItemColumns(levied) } : row
+        return levied
+          ? {
+              ...row,
+              ...toInvoicePetroleumItemColumns(levied.result, levied.vat),
+            }
+          : row
       })
 
       const { error: itemsError } = await supabase

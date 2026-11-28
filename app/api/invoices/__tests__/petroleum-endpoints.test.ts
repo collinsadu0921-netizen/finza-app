@@ -76,6 +76,14 @@ describe("POST /api/invoices/petroleum-levies", () => {
     ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
       value: { status: "ready", components: [], calculated_total: "0.00" },
+      vat: {
+        id: "vat-class-1",
+        version: 1,
+        treatment: "exempt",
+        legalReference: "Act 1151 (2025) First Schedule para 15",
+        effectiveStart: "2026-01-01",
+        effectiveEnd: "2026-12-31",
+      },
     })
     const response = await POST(
       request({

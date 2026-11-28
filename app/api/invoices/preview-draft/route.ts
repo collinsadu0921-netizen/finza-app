@@ -30,8 +30,11 @@ import {
 } from "@/lib/invoices/loadInvoiceSettingsForDocument"
 import {
   calculateInvoicePetroleumLine,
+  hasConflictingProductIdentity,
   toDocumentPetroleumDisclosure,
+  type InvoicePetroleumVatClassification,
 } from "@/lib/invoices/petroleumLevy"
+import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 import { splitInvoiceLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 
 const DRAFT_BANNER_HTML = `
@@ -139,40 +142,64 @@ export async function POST(request: NextRequest) {
 
     const effectiveDate = issue_date || new Date().toISOString().split("T")[0]
 
-    // Ghana hydrocarbon products in Act 1151 First Schedule para 15 are
-    // exempt supplies. Resolve the product classification server-side and run
-    // the existing tax engine only on the taxable lines.
-    const petroleumIds = Array.from(
-      new Set(
-        (items || [])
-          .map((item: any) => (item.petroleum_product_id ? String(item.petroleum_product_id) : ""))
-          .filter(Boolean)
-      )
-    )
+    // Resolve every petroleum line through the same server-authoritative
+    // adapter used by create/update. Ordinary lines never enter this branch.
     const petroleumByIndex = new Map<
       number,
-      { code?: string | null; name?: string | null }
+      { result: PetroleumLevyResult; vat: InvoicePetroleumVatClassification }
     >()
-    if (petroleumIds.length > 0) {
-      const { data: petroleumProducts } = await supabase
-        .from("petroleum_products")
-        .select("id, code, name")
-        .in("id", petroleumIds)
-      const byId = new Map(
-        (Array.isArray(petroleumProducts) ? petroleumProducts : []).map((product: any) => [
-          String(product.id),
-          product,
-        ])
-      )
-      ;(items || []).forEach((item: any, index: number) => {
-        const product = byId.get(String(item.petroleum_product_id ?? ""))
-        if (product) {
-          petroleumByIndex.set(index, { code: product.code, name: product.name })
-        }
+    for (let index = 0; index < (items || []).length; index += 1) {
+      const item = (items || [])[index] as Record<string, unknown>
+      const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
+      if (!petroleumProductId) continue
+      if (hasConflictingProductIdentity(item)) {
+        return NextResponse.json(
+          {
+            error:
+              "A line cannot combine a petroleum product with an ordinary product, service or material. Keep one authoritative product identity per line.",
+            code: "PETROLEUM_IDENTITY_CONFLICT",
+            item_index: index,
+          },
+          { status: 422 }
+        )
+      }
+      if (
+        item.petroleum_charge_treatment != null &&
+        item.petroleum_charge_treatment !== "included"
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Separately charging petroleum levies on a customer invoice is not enabled. No approved policy or accounting integration currently supports it.",
+            code: "PETROLEUM_INVOICE_TREATMENT_UNVERIFIED",
+          },
+          { status: 422 }
+        )
+      }
+      const qty = Number(item.qty ?? item.quantity ?? 0)
+      const price = Number(item.unit_price ?? item.price ?? 0)
+      const discount = Number(item.discount_amount ?? 0)
+      const levied = await calculateInvoicePetroleumLine(supabase, finalBusinessId, {
+        productId: petroleumProductId,
+        quantity: qty,
+        transactionDate: effectiveDate,
+        lineTotal: Math.round((qty * price - discount) * 100) / 100,
       })
+      if (!levied.ok) {
+        return NextResponse.json(
+          { error: levied.error, code: levied.code, item_index: index },
+          { status: levied.status }
+        )
+      }
+      petroleumByIndex.set(index, { result: levied.value, vat: levied.vat })
+    }
+
+    const petroleumVatByIndex = new Map<number, string>()
+    for (const [index, entry] of petroleumByIndex) {
+      petroleumVatByIndex.set(index, entry.vat.treatment)
     }
     const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
-      splitInvoiceLinesForPetroleumVat(lineItems, petroleumByIndex, effectiveDate)
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex)
 
     let subtotal = 0
     let total = 0
@@ -214,26 +241,11 @@ export async function POST(request: NextRequest) {
       }
     })
 
-    await Promise.all(
-      (items || []).map(async (item: any, index: number) => {
-        if (!item.petroleum_product_id) return
-        if (
-          item.petroleum_charge_treatment != null &&
-          item.petroleum_charge_treatment !== "included"
-        ) {
-          return
-        }
-        const result = await calculateInvoicePetroleumLine(supabase, finalBusinessId, {
-          productId: String(item.petroleum_product_id),
-          quantity: Number(item.qty ?? item.quantity ?? 0),
-          transactionDate: String(issue_date ?? new Date().toISOString().split("T")[0]),
-          lineTotal: Number(documentItems[index]?.line_subtotal ?? 0),
-        })
-        if (result.ok && documentItems[index]) {
-          documentItems[index].petroleum = toDocumentPetroleumDisclosure(result.value)
-        }
-      })
-    )
+    for (const [index, entry] of petroleumByIndex) {
+      if (documentItems[index]) {
+        documentItems[index].petroleum = toDocumentPetroleumDisclosure(entry.result)
+      }
+    }
 
     // WHT: applied on pre-tax base (subtotal), not on VAT-inclusive total.
     // Resident contract threshold is tested on the GHS equivalent base.

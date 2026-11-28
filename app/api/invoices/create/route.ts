@@ -25,14 +25,21 @@ import {
 } from "@/lib/invoices/validateInvoiceLineMaterials"
 import {
   calculateInvoicePetroleumLine,
+  hasConflictingProductIdentity,
   isPetroleumLevyResolved,
   toInvoicePetroleumItemColumns,
+  type InvoicePetroleumVatClassification,
 } from "@/lib/invoices/petroleumLevy"
 import {
   hasDueSpt,
   splitInvoiceLinesForPetroleumVat,
 } from "@/lib/tax/petroleumVat"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
+
+type InvoicePetroleumLine = {
+  result: PetroleumLevyResult
+  vat: InvoicePetroleumVatClassification
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -248,12 +255,24 @@ export async function POST(request: NextRequest) {
     // Petroleum lines: statutory disclosure only. Levies are treated as
     // included in the commercial selling price and never change the total.
     // Calculated before tax so the VAT exemption can be applied to their value.
-    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    const petroleumByIndex = new Map<number, InvoicePetroleumLine>()
     if (Array.isArray(items)) {
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index] as Record<string, unknown>
         const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
         if (!petroleumProductId) continue
+        if (hasConflictingProductIdentity(item)) {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                "A line cannot combine a petroleum product with an ordinary product, service or material. Keep one authoritative product identity per line.",
+              code: "PETROLEUM_IDENTITY_CONFLICT",
+              item_index: index,
+            },
+            { status: 422 }
+          )
+        }
         if (
           item.petroleum_charge_treatment !== undefined &&
           item.petroleum_charge_treatment !== null &&
@@ -292,11 +311,11 @@ export async function POST(request: NextRequest) {
             { status: levied.status }
           )
         }
-        petroleumByIndex.set(index, levied.value)
+        petroleumByIndex.set(index, { result: levied.value, vat: levied.vat })
       }
     }
     const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
-      (result) => !isPetroleumLevyResolved(result.status)
+      (entry) => !isPetroleumLevyResolved(entry.result.status)
     )
     if ((status || "draft") !== "draft" && petroleumUnresolved) {
       return NextResponse.json(
@@ -306,7 +325,7 @@ export async function POST(request: NextRequest) {
             "This invoice has a petroleum levy line that is not verified. Save it as a draft until the statutory configuration is resolved.",
           code: "PETROLEUM_LEVY_UNRESOLVED",
           petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
-            (result) => result.issues
+            (entry) => entry.result.issues
           ),
         },
         { status: 422 }
@@ -318,8 +337,8 @@ export async function POST(request: NextRequest) {
     // approved policy plus a batch review. No customer-invoice SPT posting
     // path or invoice-to-batch linkage exists, so posting the full price to
     // revenue would omit a legally due liability. Fail closed instead.
-    const petroleumSptDue = Array.from(petroleumByIndex.values()).some((result) =>
-      hasDueSpt(result.components)
+    const petroleumSptDue = Array.from(petroleumByIndex.values()).some((entry) =>
+      hasDueSpt(entry.result.components)
     )
     if ((status || "draft") !== "draft" && petroleumSptDue) {
       return NextResponse.json(
@@ -363,23 +382,15 @@ export async function POST(request: NextRequest) {
       ? new Date().toISOString().split('T')[0]
       : (issue_date || new Date().toISOString().split('T')[0])
 
-    // Ghana hydrocarbon products in Act 1151 First Schedule para 15 are
-    // exempt supplies (and therefore NHIL/GETFund exempt). Run the existing
-    // tax engine only on the taxable lines; add the exempt petroleum value
-    // back to the invoice subtotal and total without any tax.
-    const petroleumVatByIndex = new Map<
-      number,
-      { code?: string | null; name?: string | null }
-    >()
-    for (const [index, result] of petroleumByIndex) {
-      petroleumVatByIndex.set(index, { code: result.product_code, name: result.product_name })
+    // Run the existing tax engine only on the taxable lines. The treatment
+    // comes exclusively from the approved, effective-dated classification
+    // resolved above; product names and client payloads are not authoritative.
+    const petroleumVatByIndex = new Map<number, string>()
+    for (const [index, entry] of petroleumByIndex) {
+      petroleumVatByIndex.set(index, entry.vat.treatment)
     }
     const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
-      splitInvoiceLinesForPetroleumVat(
-        lineItems,
-        petroleumVatByIndex,
-        effectiveDateForCalculation
-      )
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex)
 
     // Calculate taxes using canonical tax engine (tax-inclusive mode)
     const jurisdiction = countryCode
@@ -660,7 +671,12 @@ export async function POST(request: NextRequest) {
       materialValidation.validMaterialIds
     ).map((row, index) => {
       const levied = petroleumByIndex.get(index)
-      return levied ? { ...row, ...toInvoicePetroleumItemColumns(levied) } : row
+      return levied
+        ? {
+            ...row,
+            ...toInvoicePetroleumItemColumns(levied.result, levied.vat),
+          }
+        : row
     })
 
     const { error: itemsError } = await supabase
@@ -742,7 +758,7 @@ export async function POST(request: NextRequest) {
           ? {
               petroleum_unresolved: true,
               petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
-                (result) => result.issues
+                (entry) => entry.result.issues
               ),
             }
           : {}),

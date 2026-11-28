@@ -181,6 +181,27 @@ function petroleumResult(status: "ready" | "legal_confirmation_required") {
       issues: status === "ready" ? [] : ["unverified"],
       config_fingerprint: "f".repeat(64),
     },
+    vat: {
+      id: "vat-class-pms",
+      version: 1,
+      treatment: "exempt" as const,
+      legalReference: "Act 1151 (2025) First Schedule para 15",
+      effectiveStart: "2026-01-01",
+      effectiveEnd: "2026-12-31",
+    },
+  }
+}
+
+function petroleumResultWithVat(
+  treatment: "standard" | "zero_rated" | "exempt" | "out_of_scope",
+  productCode = "PMS",
+  productName = "Petrol"
+) {
+  const base = petroleumResult("ready")
+  return {
+    ...base,
+    value: { ...base.value, product_code: productCode, product_name: productName },
+    vat: { ...base.vat, id: `vat-class-${treatment}`, treatment },
   }
 }
 
@@ -216,6 +237,7 @@ function petroleumResultWithSpt() {
       ],
       calculated_total: "16930.00",
     },
+    vat: base.vat,
   }
 }
 
@@ -338,6 +360,88 @@ describe("POST /api/invoices/create — petroleum disclosure", () => {
     expect(subtotal + totalTax).toBeCloseTo(116000, 2)
     expect(subtotal).toBeGreaterThan(115000)
     expect(subtotal).toBeLessThan(116000)
+  })
+
+  it("does not exempt STG10PMS when the approved classification is standard", async () => {
+    ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(
+      petroleumResultWithVat("standard", "STG10PMS", "STAGE10 Petrol (TEST)")
+    )
+    const response = await POST(request({ ...BASE, apply_taxes: true }))
+    expect(response.status).toBe(201)
+    const totalTax = Number(invoiceInsert?.total_tax)
+    expect(totalTax).toBeGreaterThan(0)
+    expect(itemInsert?.[0]).toMatchObject({
+      petroleum_vat_treatment: "standard",
+      petroleum_vat_classification_id: "vat-class-standard",
+    })
+  })
+
+  it("fails closed when the approved VAT classification is missing", async () => {
+    ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 422,
+      code: "VAT_CLASSIFICATION_UNRESOLVED",
+      error: "No approved petroleum VAT classification covers this product on 2026-11-24.",
+    })
+    const response = await POST(request({ ...BASE, status: "draft" }))
+    expect(response.status).toBe(422)
+    expect((await response.json()).code).toBe("VAT_CLASSIFICATION_UNRESOLVED")
+    expect(invoiceInsert).toBeNull()
+  })
+
+  it("rejects a line with both ordinary and petroleum product identities", async () => {
+    const response = await POST(
+      request({
+        ...BASE,
+        items: [
+          {
+            ...BASE.items[0],
+            product_id: "ordinary-product-1",
+          },
+        ],
+      })
+    )
+    expect(response.status).toBe(422)
+    expect((await response.json()).code).toBe("PETROLEUM_IDENTITY_CONFLICT")
+    expect(calculateInvoicePetroleumLine).not.toHaveBeenCalled()
+  })
+
+  it("ignores a client-supplied VAT classification and persists the approved one", async () => {
+    ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(
+      petroleumResultWithVat("standard")
+    )
+    const response = await POST(
+      request({
+        ...BASE,
+        apply_taxes: true,
+        items: [
+          {
+            ...BASE.items[0],
+            petroleum_vat_treatment: "exempt",
+            petroleum_vat_classification_id: "forged",
+          },
+        ],
+      })
+    )
+    expect(response.status).toBe(201)
+    expect(itemInsert?.[0]).toMatchObject({
+      petroleum_vat_treatment: "standard",
+      petroleum_vat_classification_id: "vat-class-standard",
+    })
+  })
+
+  it("leaves an ordinary VAT invoice on the existing tax path", async () => {
+    const response = await POST(
+      request({
+        ...BASE,
+        apply_taxes: true,
+        items: [{ description: "Consulting", qty: 1, unit_price: 1000, discount_amount: 0 }],
+      })
+    )
+    expect(response.status).toBe(201)
+    expect(calculateInvoicePetroleumLine).not.toHaveBeenCalled()
+    expect(Number(invoiceInsert?.total_tax)).toBeGreaterThan(0)
+    expect(Number(invoiceInsert?.total)).toBe(1000)
   })
 
   it("blocks issuing a petroleum invoice while SPT accounting is unresolved", async () => {

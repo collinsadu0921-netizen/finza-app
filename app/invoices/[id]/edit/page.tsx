@@ -55,6 +55,7 @@ type InvoiceItem = {
   petroleum_product_id?: string | null
   petroleum_product_code?: string | null
   petroleum_calculation_status?: string | null
+  petroleum_vat_treatment?: string | null
 }
 
 type BillableJobUsage = {
@@ -431,6 +432,7 @@ function InvoiceEditPageContent() {
             petroleum_product_id: item.petroleum_product_id ?? null,
             petroleum_product_code: item.petroleum_product_code ?? null,
             petroleum_calculation_status: item.petroleum_calculation_status ?? null,
+            petroleum_vat_treatment: item.petroleum_vat_treatment ?? null,
           }
 
           console.log(`📋 Mapped item: qty=${item.qty}, unit_price=${item.unit_price} → quantity=${mapped.quantity}, price=${mapped.price}`)
@@ -595,6 +597,7 @@ function InvoiceEditPageContent() {
             _lineKind: "service" as const,
             petroleum_product_id: petroleum.id,
             petroleum_product_code: petroleum.code,
+            petroleum_vat_treatment: null,
             description: item.description?.trim() ? item.description : petroleum.name,
           }
         })
@@ -619,6 +622,7 @@ function InvoiceEditPageContent() {
               ...item,
               product_id: productId,
               petroleum_product_id: null,
+              petroleum_vat_treatment: null,
               material_id: null,
               _lineKind: "service" as const,
               description: product.name, // Auto-fill description with product name
@@ -881,23 +885,17 @@ function InvoiceEditPageContent() {
   let legacyTaxAmounts: ReturnType<typeof getLegacyTaxAmounts> | null = null
 
   if (applyGhanaTax && items.length > 0 && subtotal > 0) {
-    // Act 1151 First Schedule para 15 petroleum products are VAT/NHIL/
-    // GETFund exempt. Tax only the ordinary lines and add the exempt fuel
-    // value back at face value.
-    const petroleumVatByIndex = new Map<
-      number,
-      { code?: string | null; name?: string | null }
-    >()
+    // The approved classification resolved by the server preview/edit data is
+    // the only authority for petroleum VAT treatment. A missing treatment is
+    // treated as taxable for display safety; the server blocks missing config.
+    const petroleumVatByIndex = new Map<number, string>()
     items.forEach((item, index) => {
-      if (!item.petroleum_product_id) return
-      const product = petroleumProducts.find((p) => p.id === item.petroleum_product_id)
-      petroleumVatByIndex.set(index, {
-        code: product?.code ?? item.petroleum_product_code ?? null,
-        name: product?.name ?? null,
-      })
+      if (item.petroleum_product_id && item.petroleum_vat_treatment) {
+        petroleumVatByIndex.set(index, item.petroleum_vat_treatment)
+      }
     })
     const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
-      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex, effectiveDate)
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex)
 
     // Always treat entered prices as tax-inclusive
     const taxCalculationResult = calculateTaxes(
@@ -1701,17 +1699,23 @@ function InvoiceEditPageContent() {
                       currencySymbol={currency}
                       onPreview={(preview) => {
                         const status = preview?.status ?? null
+                        const vatTreatment = preview?.vat_treatment ?? null
                         setItems((prev) => {
                           const current = prev.find((entry) => entry.id === item.id)
                           if (
                             !current ||
-                            current.petroleum_calculation_status === status
+                            (current.petroleum_calculation_status === status &&
+                              (current.petroleum_vat_treatment ?? null) === vatTreatment)
                           ) {
                             return prev
                           }
                           return prev.map((entry) =>
                             entry.id === item.id
-                              ? { ...entry, petroleum_calculation_status: status }
+                              ? {
+                                  ...entry,
+                                  petroleum_calculation_status: status,
+                                  petroleum_vat_treatment: vatTreatment,
+                                }
                               : entry
                           )
                         })

@@ -23,6 +23,7 @@ export type InvoicePetroleumPreview = {
   }>
   calculated_total?: string | null
   issues?: string[]
+  vat_treatment?: "standard" | "zero_rated" | "exempt" | "out_of_scope" | null
 }
 
 /**
@@ -85,7 +86,11 @@ export default function PetroleumInvoiceLine({
           setError(data.error || "Could not calculate petroleum levies.")
           return
         }
-        setPreview(data.petroleum ?? null)
+        setPreview(
+          data.petroleum
+            ? { ...data.petroleum, vat_treatment: data.vat_treatment ?? null }
+            : null
+        )
       } catch {
         if (id === requestId.current) {
           setPreview(null)

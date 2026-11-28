@@ -70,6 +70,7 @@ type InvoiceItem = {
   _rawDiscount?: string
   petroleum_product_id?: string | null
   petroleum_calculation_status?: string | null
+  petroleum_vat_treatment?: string | null
 }
 
 type BillableJobUsage = {
@@ -659,6 +660,7 @@ function NewInvoicePageContent() {
           material_id: null,
           _lineKind: "service" as const,
           petroleum_product_id: petroleum.id,
+          petroleum_vat_treatment: null,
           description: it.description?.trim() ? it.description : petroleum.name,
           quantity: qty,
         }
@@ -676,6 +678,7 @@ function NewInvoicePageContent() {
         ...it,
         product_id: productId,
         petroleum_product_id: null,
+        petroleum_vat_treatment: null,
         material_id: null,
         _lineKind: "service" as const,
         description: product.name,
@@ -834,22 +837,17 @@ function NewInvoicePageContent() {
   let legacyTaxAmounts: ReturnType<typeof getLegacyTaxAmounts> | null = null
 
   if (applyGhanaTax && items.length > 0 && subtotal > 0) {
-    // Act 1151 First Schedule para 15 petroleum products are VAT/NHIL/
-    // GETFund exempt. Tax only the ordinary lines and add the exempt fuel
-    // value back at face value.
-    const petroleumVatByIndex = new Map<
-      number,
-      { code?: string | null; name?: string | null }
-    >()
+    // The approved classification resolved by the server preview is the only
+    // authority for petroleum VAT treatment. A missing treatment is treated as
+    // taxable for display safety; the server blocks missing configuration.
+    const petroleumVatByIndex = new Map<number, string>()
     items.forEach((item, index) => {
-      if (!item.petroleum_product_id) return
-      const product = petroleumProducts.find((p) => p.id === item.petroleum_product_id)
-      if (product) {
-        petroleumVatByIndex.set(index, { code: product.code, name: product.name })
+      if (item.petroleum_product_id && item.petroleum_vat_treatment) {
+        petroleumVatByIndex.set(index, item.petroleum_vat_treatment)
       }
     })
     const { taxableLineItems, exemptSubtotal: exemptPetroleumSubtotal } =
-      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex, effectiveDate)
+      splitInvoiceLinesForPetroleumVat(lineItems, petroleumVatByIndex)
 
     const taxCalculationResult = calculateTaxes(
       taxableLineItems,
@@ -1457,11 +1455,13 @@ function NewInvoicePageContent() {
                           currencySymbol={displaySymbol}
                           onPreview={(preview) => {
                             const status = preview?.status ?? null
+                            const vatTreatment = preview?.vat_treatment ?? null
                             setItems((prev) => {
                               const current = prev.find((entry) => entry.id === item.id)
                               if (
                                 !current ||
-                                current.petroleum_calculation_status === status
+                                (current.petroleum_calculation_status === status &&
+                                  (current.petroleum_vat_treatment ?? null) === vatTreatment)
                               ) {
                                 return prev
                               }
@@ -1470,6 +1470,7 @@ function NewInvoicePageContent() {
                                   ? {
                                       ...entry,
                                       petroleum_calculation_status: status,
+                                      petroleum_vat_treatment: vatTreatment,
                                     }
                                   : entry
                               )

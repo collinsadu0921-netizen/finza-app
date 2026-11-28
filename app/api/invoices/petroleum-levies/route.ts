@@ -72,7 +72,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    return NextResponse.json({ petroleum: result.value })
+    return NextResponse.json({
+      petroleum: result.value,
+      vat_treatment: result.vat.treatment,
+      vat_classification: result.vat,
+    })
   } catch (error: unknown) {
     console.error("POST /api/invoices/petroleum-levies error:", error)
     return NextResponse.json({ error: "Internal error" }, { status: 500 })
