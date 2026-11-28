@@ -18,7 +18,7 @@ import { checkAccountingReadiness } from "@/lib/accounting/readiness"
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { enforceServiceIndustryFinancialWrite } from "@/lib/serviceWorkspace/enforceServiceIndustryFinancialWrite"
 import { fireAfterAccountingPost } from "@/lib/server/fireAfterAccountingPost"
-import { hasDueSpt, isPetroleumVatTreatment } from "@/lib/tax/petroleumVat"
+import { revalidatePetroleumInvoiceEvidence } from "@/lib/invoices/petroleumEvidenceRevalidation"
 
 /** Performs the SEND transition: status → 'sent', assign invoice_number if missing, update DB. Triggers trigger_auto_post_invoice. */
 async function performSendTransition(
@@ -207,64 +207,24 @@ export async function POST(
     }
 
     if (!resendOnly) {
-      const unresolvedPetroleum = (
-        Array.isArray(invoice.invoice_items) ? invoice.invoice_items : []
-      ).some(
-        (item: {
-          petroleum_calculation_status?: string | null
-          petroleum_charge_treatment?: string | null
-        }) =>
-          item.petroleum_charge_treatment != null &&
-          (item.petroleum_charge_treatment !== "included" ||
-            !(item.petroleum_calculation_status === "ready" ||
-              item.petroleum_calculation_status === "discrepancy"))
+      const revalidation = await revalidatePetroleumInvoiceEvidence(
+        supabase,
+        invoice.business_id,
+        invoiceId,
+        invoice.issue_date
       )
-      if (unresolvedPetroleum) {
+      if (!revalidation.ok) {
         return NextResponse.json(
           {
             success: false,
-            error:
-              "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
-            message: "Petroleum levy unresolved",
-            code: "PETROLEUM_LEVY_UNRESOLVED",
+            error: revalidation.error,
+            message: "Petroleum evidence unresolved",
+            code: revalidation.code,
           },
-          { status: 422 }
+          { status: revalidation.status }
         )
       }
-
-      const unresolvedVatClassification = (
-        Array.isArray(invoice.invoice_items) ? invoice.invoice_items : []
-      ).some(
-        (item: {
-          petroleum_product_id?: string | null
-          petroleum_vat_classification_id?: string | null
-          petroleum_vat_treatment?: string | null
-        }) =>
-          item.petroleum_product_id != null &&
-          (!item.petroleum_vat_classification_id ||
-            !isPetroleumVatTreatment(item.petroleum_vat_treatment))
-      )
-      if (unresolvedVatClassification) {
-        return NextResponse.json(
-          {
-            success: false,
-            error:
-              "This invoice has a petroleum line without an approved VAT classification. Keep it in draft until the classification is configured.",
-            message: "Petroleum VAT classification unresolved",
-            code: "PETROLEUM_VAT_CLASSIFICATION_UNRESOLVED",
-          },
-          { status: 422 }
-        )
-      }
-
-      // Act 879 s.1(2): SPT is due on each OMC supply. No invoice-side SPT
-      // liability posting or batch linkage exists, so issuance fails closed.
-      const petroleumSptDue = (
-        Array.isArray(invoice.invoice_items) ? invoice.invoice_items : []
-      ).some((item: { petroleum_levies?: unknown }) =>
-        hasDueSpt(item.petroleum_levies as any)
-      )
-      if (petroleumSptDue) {
+      if (revalidation.sptDue) {
         return NextResponse.json(
           {
             success: false,

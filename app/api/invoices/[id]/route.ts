@@ -30,9 +30,9 @@ import {
 } from "@/lib/invoices/petroleumLevy"
 import {
   hasDueSpt,
-  isPetroleumVatTreatment,
   splitInvoiceLinesForPetroleumVat,
 } from "@/lib/tax/petroleumVat"
+import { revalidatePetroleumInvoiceEvidence } from "@/lib/invoices/petroleumEvidenceRevalidation"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 import {
   lineFulfilledQuantity,
@@ -818,64 +818,27 @@ export async function PUT(
       }
     }
 
-    // Issuing without resubmitting lines must still respect a levy that was
-    // unresolved when the lines were last saved. The DB trigger is the final
-    // backstop.
+    // Issuing without resubmitting lines must still revalidate the stored
+    // petroleum evidence. Ordinary invoices have no petroleum rows and pass
+    // without any petroleum lookup. The DB trigger is the final backstop.
     if (
       (items === undefined || items.length === 0) &&
       status !== undefined &&
       status !== "draft"
     ) {
-      const { data: storedPetroleumLines } = await supabase
-        .from("invoice_items")
-        .select(
-          "petroleum_product_id, petroleum_calculation_status, petroleum_charge_treatment, petroleum_levies, petroleum_vat_classification_id, petroleum_vat_treatment"
-        )
-        .eq("invoice_id", invoiceId)
-      const storedRows = Array.isArray(storedPetroleumLines) ? storedPetroleumLines : []
-      const unresolved = storedRows.some(
-        (row: {
-          petroleum_calculation_status?: string | null
-          petroleum_charge_treatment?: string | null
-        }) =>
-          !isPetroleumLevyResolved(row.petroleum_calculation_status) ||
-          (row.petroleum_charge_treatment != null &&
-            row.petroleum_charge_treatment !== "included")
+      const revalidation = await revalidatePetroleumInvoiceEvidence(
+        supabase,
+        businessId,
+        invoiceId,
+        existingInvoice.issue_date
       )
-      if (unresolved) {
+      if (!revalidation.ok) {
         return NextResponse.json(
-          {
-            error:
-              "This invoice has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
-            code: "PETROLEUM_LEVY_UNRESOLVED",
-          },
-          { status: 422 }
+          { error: revalidation.error, code: revalidation.code },
+          { status: revalidation.status }
         )
       }
-      const storedVatUnresolved = storedRows.some(
-        (row: {
-          petroleum_product_id?: string | null
-          petroleum_vat_classification_id?: string | null
-          petroleum_vat_treatment?: string | null
-        }) =>
-          row.petroleum_product_id != null &&
-          (!row.petroleum_vat_classification_id ||
-            !isPetroleumVatTreatment(row.petroleum_vat_treatment))
-      )
-      if (storedVatUnresolved) {
-        return NextResponse.json(
-          {
-            error:
-              "This invoice has a petroleum line without an approved VAT classification. Keep it in draft until the classification is configured.",
-            code: "PETROLEUM_VAT_CLASSIFICATION_UNRESOLVED",
-          },
-          { status: 422 }
-        )
-      }
-      const storedSptDue = storedRows.some((row: { petroleum_levies?: unknown }) =>
-        hasDueSpt(row.petroleum_levies as any)
-      )
-      if (storedSptDue) {
+      if (revalidation.sptDue) {
         return NextResponse.json(
           {
             error:

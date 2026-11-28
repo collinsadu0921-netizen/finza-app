@@ -133,7 +133,7 @@ export function toDocumentPetroleumDisclosure(result: PetroleumLevyResult) {
   }
 }
 
-async function resolveInvoicePetroleumVatClassification(
+export async function resolveInvoicePetroleumVatClassification(
   supabase: SupabaseClient,
   businessId: string,
   productId: string,
