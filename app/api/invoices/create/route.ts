@@ -30,10 +30,7 @@ import {
   toInvoicePetroleumItemColumns,
   type InvoicePetroleumVatClassification,
 } from "@/lib/invoices/petroleumLevy"
-import {
-  hasDueSpt,
-  splitInvoiceLinesForPetroleumVat,
-} from "@/lib/tax/petroleumVat"
+import { splitInvoiceLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 
 type InvoicePetroleumLine = {
@@ -327,26 +324,6 @@ export async function POST(request: NextRequest) {
           petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
             (entry) => entry.result.issues
           ),
-        },
-        { status: 422 }
-      )
-    }
-
-    // Act 879 s.1(2): the OMC must charge SPT on each supply. The existing
-    // batch workflow is the only verified SPT recognition path and requires an
-    // approved policy plus a batch review. No customer-invoice SPT posting
-    // path or invoice-to-batch linkage exists, so posting the full price to
-    // revenue would omit a legally due liability. Fail closed instead.
-    const petroleumSptDue = Array.from(petroleumByIndex.values()).some((entry) =>
-      hasDueSpt(entry.result.components)
-    )
-    if ((status || "draft") !== "draft" && petroleumSptDue) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            "Special Petroleum Tax is due on this petroleum supply, but no verified invoice-side SPT liability posting or approved batch linkage exists. Keep the invoice in draft until an approved SPT accounting policy and batch linkage are configured.",
-          code: "PETROLEUM_SPT_ACCOUNTING_UNRESOLVED",
         },
         { status: 422 }
       )

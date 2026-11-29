@@ -29,11 +29,9 @@ import {
   type InvoicePetroleumVatClassification,
 } from "@/lib/invoices/petroleumLevy"
 import {
-  isSptComponentCode,
   splitInvoiceLinesForPetroleumVat,
 } from "@/lib/tax/petroleumVat"
 import { revalidatePetroleumInvoiceEvidence } from "@/lib/invoices/petroleumEvidenceRevalidation"
-import { resolveInvoiceSptPolicy } from "@/lib/invoices/petroleumSptPolicy"
 import type { PetroleumLevyResult } from "@/lib/bills/petroleumLevy"
 import {
   lineFulfilledQuantity,
@@ -649,42 +647,6 @@ export async function PUT(
           },
           { status: 422 }
         )
-      }
-
-      // Act 879 s.1(2): the OMC must charge SPT on each supply. The approved
-      // accounting policy decides whether the OMC recognises the liability or
-      // whether it is accounted for upstream by the BIDEC. A missing policy
-      // fails closed before the invoice can be issued.
-      for (const [index, entry] of petroleumByIndex) {
-        if (status === undefined || status === "draft") continue
-        const dueCodes = new Set(
-          entry.result.components
-            .filter((component) => {
-              if (!isSptComponentCode(component.component_code)) return false
-              const amount = Number(component.calculated_amount)
-              return (
-                component.calculated_amount != null &&
-                Number.isFinite(amount) &&
-                amount > 0
-              )
-            })
-            .map((component) => String(component.component_code).toUpperCase())
-        )
-        for (const dueCode of dueCodes) {
-          const policy = await resolveInvoiceSptPolicy(
-            supabase,
-            businessId,
-            entry.result.product_id,
-            entry.result.transaction_date,
-            dueCode
-          )
-          if (!policy.ok) {
-            return NextResponse.json(
-              { error: policy.error, code: policy.code, item_index: index },
-              { status: policy.status }
-            )
-          }
-        }
       }
 
       // Prepare line items for tax calculation

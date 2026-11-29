@@ -444,12 +444,11 @@ describe("POST /api/invoices/create — petroleum disclosure", () => {
     expect(Number(invoiceInsert?.total)).toBe(1000)
   })
 
-  it("blocks issuing a petroleum invoice while SPT accounting is unresolved", async () => {
+  it("creates a petroleum invoice as draft even when SPT is disclosed in the price", async () => {
     ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(petroleumResultWithSpt())
     const response = await POST(request({ ...BASE, status: "sent" }))
-    expect(response.status).toBe(422)
-    expect((await response.json()).code).toBe("PETROLEUM_SPT_ACCOUNTING_UNRESOLVED")
-    expect(invoiceInsert).toBeNull()
+    expect(response.status).toBe(201)
+    expect(invoiceInsert?.status).toBe("draft")
   })
 
   it("still allows a draft with SPT due", async () => {

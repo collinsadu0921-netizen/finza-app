@@ -8,7 +8,6 @@
 
 import { describe, it, expect } from "@jest/globals"
 import {
-  hasDueSpt,
   isPetroleumVatTreatment,
   isPetroleumVatTreatmentTaxable,
   splitInvoiceLinesForPetroleumVat,
@@ -76,26 +75,5 @@ describe("splitInvoiceLinesForPetroleumVat", () => {
     )
     expect(taxableLineItems).toEqual([fuel])
     expect(exemptSubtotal).toBe(0)
-  })
-})
-
-describe("hasDueSpt", () => {
-  it("detects a calculated SPT component, including the test code", () => {
-    expect(
-      hasDueSpt([{ component_code: "SPT", calculated_amount: "15000.00" }])
-    ).toBe(true)
-    expect(
-      hasDueSpt([{ component_code: "SPT_TEST", calculated_amount: "5.00" }])
-    ).toBe(true)
-  })
-
-  it("ignores other levies and uncalculated or zero SPT", () => {
-    expect(
-      hasDueSpt([{ component_code: "ESSDRL", calculated_amount: "1930.00" }])
-    ).toBe(false)
-    expect(hasDueSpt([{ component_code: "SPT", calculated_amount: null }])).toBe(false)
-    expect(hasDueSpt([{ component_code: "SPT", calculated_amount: "0.00" }])).toBe(false)
-    expect(hasDueSpt([])).toBe(false)
-    expect(hasDueSpt(null)).toBe(false)
   })
 })

@@ -1,34 +1,29 @@
 /**
- * Stage 14 Fix 05 — revalidate stored petroleum evidence at issuance.
+ * Stage 14 cleanup — revalidate stored petroleum evidence at invoice issuance.
  *
  * This helper is used by the status-only update path and the dedicated send
  * route. At issuance it recomputes the petroleum levies with the currently
  * approved, effective-dated configuration and compares the result with the
- * saved levy breakdown, amounts and configuration fingerprint.
+ * saved levy breakdown, amounts and configuration fingerprint. Levies remain
+ * informational and are included in the invoice's selling price; no SPT
+ * liability is posted from the customer invoice.
  *
  * Ordinary invoices have no petroleum rows and return immediately without any
  * petroleum configuration lookup.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { hasDueSpt, isSptComponentCode } from "@/lib/tax/petroleumVat"
 import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
 import {
   calculateInvoicePetroleumLine,
   isPetroleumLevyResolved,
   type InvoicePetroleumVatClassification,
 } from "@/lib/invoices/petroleumLevy"
-import {
-  resolveInvoiceSptPolicy,
-  type InvoiceSptRemittingArrangement,
-} from "@/lib/invoices/petroleumSptPolicy"
 
 export type PetroleumEvidenceRevalidationResult =
   | {
       ok: true
       hasPetroleumLines: boolean
-      sptDue: boolean
-      sptTreatments: InvoiceSptRemittingArrangement[]
     }
   | { ok: false; status: number; code: string; error: string }
 
@@ -151,8 +146,6 @@ export async function revalidatePetroleumInvoiceEvidence(
     return {
       ok: true,
       hasPetroleumLines: false,
-      sptDue: false,
-      sptTreatments: [],
     }
   }
 
@@ -164,9 +157,6 @@ export async function revalidatePetroleumInvoiceEvidence(
       "The Petroleum Tax module is not enabled for this business."
     )
   }
-
-  let sptDue = false
-  const sptTreatments: InvoiceSptRemittingArrangement[] = []
 
   for (const row of rows) {
     if (row.product_service_id != null || row.material_id != null) {
@@ -280,42 +270,10 @@ export async function revalidatePetroleumInvoiceEvidence(
     ) {
       return fail(422, "PETROLEUM_CALCULATION_STALE", STALE_ERROR)
     }
-
-    if (hasDueSpt(value.components)) {
-      sptDue = true
-      const dueCodes = new Set(
-        value.components
-          .filter((component) => {
-            if (!isSptComponentCode(component.component_code)) return false
-            const amount = Number(component.calculated_amount)
-            return (
-              component.calculated_amount != null &&
-              Number.isFinite(amount) &&
-              amount > 0
-            )
-          })
-          .map((component) => String(component.component_code).toUpperCase())
-      )
-      for (const dueCode of dueCodes) {
-        const policy = await resolveInvoiceSptPolicy(
-          supabase,
-          businessId,
-          String(row.petroleum_product_id),
-          transactionDate,
-          dueCode
-        )
-        if (!policy.ok) {
-          return fail(policy.status, policy.code, policy.error)
-        }
-        sptTreatments.push(policy.policy.remittingArrangement)
-      }
-    }
   }
 
   return {
     ok: true,
     hasPetroleumLines: true,
-    sptDue,
-    sptTreatments,
   }
 }

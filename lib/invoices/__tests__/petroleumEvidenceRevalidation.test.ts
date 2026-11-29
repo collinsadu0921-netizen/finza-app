@@ -19,13 +19,9 @@ jest.mock("@/lib/invoices/petroleumLevy", () => {
     resolveInvoicePetroleumVatClassification: jest.fn(),
   }
 })
-jest.mock("@/lib/invoices/petroleumSptPolicy", () => ({
-  resolveInvoiceSptPolicy: jest.fn(),
-}))
 
 import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
 import { calculateInvoicePetroleumLine } from "@/lib/invoices/petroleumLevy"
-import { resolveInvoiceSptPolicy } from "@/lib/invoices/petroleumSptPolicy"
 
 const BUSINESS = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 const INVOICE = "invoice-1"
@@ -146,22 +142,11 @@ function calculatorResult(overrides: Record<string, unknown> = {}) {
   }
 }
 
-describe("revalidatePetroleumInvoiceEvidence — Fix 05", () => {
+describe("revalidatePetroleumInvoiceEvidence — cleanup", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     ;(isPetroleumTaxModuleEnabled as jest.Mock).mockResolvedValue(true)
     ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(calculatorResult())
-    ;(resolveInvoiceSptPolicy as jest.Mock).mockResolvedValue({
-      ok: true,
-      policy: {
-        id: "policy-spt",
-        version: 1,
-        remittingArrangement: "omc_remits",
-        liabilityAccountId: "liability-account",
-        effectiveStart: "2026-01-01",
-        effectiveEnd: "2026-12-31",
-      },
-    })
   })
 
   it("returns immediately for an ordinary invoice without petroleum lookups", async () => {
@@ -174,15 +159,12 @@ describe("revalidatePetroleumInvoiceEvidence — Fix 05", () => {
     expect(result).toEqual({
       ok: true,
       hasPetroleumLines: false,
-      sptDue: false,
-      sptTreatments: [],
     })
     expect(isPetroleumTaxModuleEnabled).not.toHaveBeenCalled()
     expect(calculateInvoicePetroleumLine).not.toHaveBeenCalled()
-    expect(resolveInvoiceSptPolicy).not.toHaveBeenCalled()
   })
 
-  it("accepts current approved evidence and resolves the SPT policy", async () => {
+  it("accepts current approved evidence without an SPT policy", async () => {
     const result = await revalidatePetroleumInvoiceEvidence(
       client(),
       BUSINESS,
@@ -192,8 +174,6 @@ describe("revalidatePetroleumInvoiceEvidence — Fix 05", () => {
     expect(result).toEqual({
       ok: true,
       hasPetroleumLines: true,
-      sptDue: true,
-      sptTreatments: ["omc_remits"],
     })
     expect(calculateInvoicePetroleumLine).toHaveBeenCalledWith(
       expect.anything(),
@@ -204,39 +184,6 @@ describe("revalidatePetroleumInvoiceEvidence — Fix 05", () => {
         quantity: 10,
       })
     )
-    expect(resolveInvoiceSptPolicy).toHaveBeenCalledWith(
-      expect.anything(),
-      BUSINESS,
-      PRODUCT,
-      "2026-11-24",
-      "SPT"
-    )
-  })
-
-  it("accepts an upstream BIDEC policy without an OMC treatment", async () => {
-    ;(resolveInvoiceSptPolicy as jest.Mock).mockResolvedValue({
-      ok: true,
-      policy: {
-        id: "policy-spt",
-        version: 1,
-        remittingArrangement: "bidec_remits",
-        liabilityAccountId: null,
-        effectiveStart: "2026-01-01",
-        effectiveEnd: "2026-12-31",
-      },
-    })
-    const result = await revalidatePetroleumInvoiceEvidence(
-      client(),
-      BUSINESS,
-      INVOICE,
-      "2026-11-24"
-    )
-    expect(result).toEqual({
-      ok: true,
-      hasPetroleumLines: true,
-      sptDue: true,
-      sptTreatments: ["bidec_remits"],
-    })
   })
 
   it("rejects a changed SPT amount", async () => {
@@ -287,24 +234,6 @@ describe("revalidatePetroleumInvoiceEvidence — Fix 05", () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.code).toBe("PETROLEUM_CALCULATION_STALE")
-  })
-
-  it("rejects a missing SPT accounting policy", async () => {
-    ;(resolveInvoiceSptPolicy as jest.Mock).mockResolvedValue({
-      ok: false,
-      status: 422,
-      code: "PETROLEUM_SPT_POLICY_UNRESOLVED",
-      error: "No approved SPT policy covers this product and date.",
-    })
-    const result = await revalidatePetroleumInvoiceEvidence(
-      client(),
-      BUSINESS,
-      INVOICE,
-      "2026-11-24"
-    )
-    expect(result.ok).toBe(false)
-    if (result.ok) return
-    expect(result.code).toBe("PETROLEUM_SPT_POLICY_UNRESOLVED")
   })
 
   it("rejects stale VAT classification evidence", async () => {

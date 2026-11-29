@@ -75,36 +75,3 @@ export function splitInvoiceLinesForPetroleumVat<T extends PetroleumVatLine>(
 
   return { taxableLineItems, exemptSubtotal }
 }
-
-/** Component codes used for Special Petroleum Tax in the existing engine. */
-export function isSptComponentCode(code: string | null | undefined): boolean {
-  const normalized = String(code ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-  return (
-    normalized === "SPT" ||
-    normalized.startsWith("SPT_") ||
-    normalized.includes("SPECIAL_PETROLEUM")
-  )
-}
-
-export type PetroleumSptComponent = {
-  component_code: string
-  calculated_amount?: string | null
-}
-
-/**
- * True when an SPT component is actually calculated on the line. Used to fail
- * closed where the invoice would otherwise post the SPT-bearing price wholly
- * to revenue without recognising the OMC's statutory liability.
- */
-export function hasDueSpt(components: PetroleumSptComponent[] | null | undefined): boolean {
-  if (!Array.isArray(components)) return false
-  return components.some((component) => {
-    if (!isSptComponentCode(component.component_code)) return false
-    const amount = Number(component.calculated_amount)
-    return component.calculated_amount != null && Number.isFinite(amount) && amount > 0
-  })
-}

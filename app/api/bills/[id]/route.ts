@@ -16,6 +16,7 @@ import {
   toPetroleumBillItemColumns,
   type PetroleumLevyResult,
 } from "@/lib/bills/petroleumLevy"
+import { revalidatePetroleumBillEvidence } from "@/lib/bills/petroleumEvidenceRevalidation"
 
 type HeaderDiscountRejection = {
   error: string
@@ -382,6 +383,19 @@ export async function PUT(
             code: "PETROLEUM_LEVY_UNRESOLVED",
           },
           { status: 422 }
+        )
+      }
+
+      const revalidation = await revalidatePetroleumBillEvidence(
+        supabase,
+        billBusinessId,
+        billId,
+        existingBill.issue_date
+      )
+      if (!revalidation.ok) {
+        return NextResponse.json(
+          { error: revalidation.error, code: revalidation.code },
+          { status: revalidation.status }
         )
       }
     }
