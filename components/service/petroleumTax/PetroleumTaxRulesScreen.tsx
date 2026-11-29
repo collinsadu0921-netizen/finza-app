@@ -85,12 +85,20 @@ export default function PetroleumTaxRulesScreen({ snapshot }: { snapshot: Petrol
           title="Petroleum tax rules"
           subtitle="Official statutory rules, legal liability and remittance configuration, and this business's accounting policies."
           actions={
-            <Link
-              href="/service/petroleum-tax"
-              className="inline-flex items-center rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800"
-            >
-              Back to Petroleum Tax
-            </Link>
+            <div className="flex flex-wrap gap-2">
+              <Link
+                href="/service/petroleum-tax/levy-rates"
+                className="inline-flex items-center rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              >
+                Levy rates
+              </Link>
+              <Link
+                href="/service/petroleum-tax"
+                className="inline-flex items-center rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-gray-800"
+              >
+                Back to Petroleum Tax
+              </Link>
+            </div>
           }
         />
 

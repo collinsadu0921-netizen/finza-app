@@ -1,0 +1,223 @@
+import { NextRequest, NextResponse } from "next/server"
+import { getPetroleumTaxRuleAdminContext } from "@/lib/service/petroleumTax/ruleAdminAuth"
+import {
+  PETROLEUM_LEVY_CODES,
+  buildLevyRatesCatalogue,
+} from "@/lib/service/petroleumTax/levyRatesView"
+
+/**
+ * Platform-administrator Levy Rates management.
+ *
+ * GET  — levy catalogue plus every rule/applicability status (drafts and
+ *        pending reviews included; this route is platform-admin only).
+ * POST — create/update a draft rate rule and its applicability decision,
+ *        optionally submitting both for maker/checker review.
+ *
+ * All writes still flow through the existing atomic rule/applicability RPCs,
+ * so actor validation, effective-date checks and approvals are unchanged.
+ */
+
+export async function GET() {
+  try {
+    const auth = await getPetroleumTaxRuleAdminContext()
+    if (!auth.ok) return auth.response
+    const { admin } = auth
+
+    const [productsRes, componentsRes, sourcesRes, rulesRes, applicabilityRes] = await Promise.all([
+      admin
+        .from("petroleum_products")
+        .select("id, code, name, unit, is_active")
+        .eq("is_active", true)
+        .order("code"),
+      admin
+        .from("petroleum_price_components")
+        .select("id, code, name, classification")
+        .in("code", [...PETROLEUM_LEVY_CODES])
+        .order("code"),
+      admin
+        .from("petroleum_reference_sources")
+        .select("id, issuing_authority, document_title, version_label")
+        .order("created_at", { ascending: false }),
+      admin
+        .from("petroleum_tax_rules")
+        .select(
+          `id, component_id, product_id, source_id, version, calculation_basis,
+           basis_unit, rate_percent, fixed_amount, currency_code,
+           effective_start_date, effective_end_date, legal_confirmation_required,
+           accounting_review_required, status, created_by, submitted_by, approved_by,
+           created_at, submitted_at, approved_at, superseded_by_rule_id,
+           petroleum_price_components(code, name),
+           petroleum_products(code, name, unit)`
+        )
+        .order("effective_start_date", { ascending: false }),
+      admin
+        .from("petroleum_product_levy_applicability")
+        .select(
+          `id, product_id, component_id, source_id, version,
+           effective_start_date, effective_end_date, applicability, legal_position,
+           status, notes, created_by, submitted_by, approved_by,
+           created_at, submitted_at, approved_at, superseded_by_applicability_id`
+        )
+        .order("effective_start_date", { ascending: false }),
+    ])
+
+    const failure =
+      productsRes.error ??
+      componentsRes.error ??
+      sourcesRes.error ??
+      rulesRes.error ??
+      applicabilityRes.error
+    if (failure) throw failure
+
+    return NextResponse.json(
+      buildLevyRatesCatalogue({
+        products: (productsRes.data ?? []) as any[],
+        components: (componentsRes.data ?? []) as any[],
+        sources: (sourcesRes.data ?? []) as any[],
+        rules: (rulesRes.data ?? []) as any[],
+        applicability: (applicabilityRes.data ?? []) as any[],
+      })
+    )
+  } catch (err: any) {
+    console.error("GET /api/service/petroleum-tax/levy-rates error:", err)
+    return NextResponse.json({ error: err.message || "Internal error" }, { status: 500 })
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const auth = await getPetroleumTaxRuleAdminContext()
+    if (!auth.ok) return auth.response
+    const { user, admin } = auth
+
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
+    }
+    const productId = String(body.product_id ?? "").trim()
+    const componentId = String(body.component_id ?? "").trim()
+    const sourceId = String(body.source_id ?? "").trim()
+    const fixedAmount = String(body.fixed_amount ?? "").trim()
+    const effectiveStart = String(body.effective_start_date ?? "").trim()
+    const effectiveEnd = String(body.effective_end_date ?? "").trim()
+    const applicability = String(body.applicability ?? "").trim()
+    const submitForReview = body.submit_for_review === true
+    const notes = typeof body.notes === "string" ? body.notes.trim() : null
+    const ruleId = body.rule_id ? String(body.rule_id) : null
+    const applicabilityId = body.applicability_id ? String(body.applicability_id) : null
+
+    if (!productId || !componentId || !sourceId) {
+      return NextResponse.json(
+        { error: "Product, levy and supporting source are required." },
+        { status: 400 }
+      )
+    }
+    if (!/^\d+(\.\d{1,6})?$/.test(fixedAmount) || Number(fixedAmount) < 0) {
+      return NextResponse.json({ error: "Rate must be a non-negative amount." }, { status: 400 })
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveStart) || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveEnd)) {
+      return NextResponse.json({ error: "Effective dates are required." }, { status: 400 })
+    }
+    if (effectiveEnd < effectiveStart) {
+      return NextResponse.json(
+        { error: "Effective end date must not be before the start date." },
+        { status: 400 }
+      )
+    }
+    if (!["required", "not_applicable", "unverified"].includes(applicability)) {
+      return NextResponse.json({ error: "Invalid applicability status." }, { status: 400 })
+    }
+
+    const [{ data: product, error: productError }, { data: component, error: componentError }] =
+      await Promise.all([
+        admin.from("petroleum_products").select("id, unit, is_active").eq("id", productId).maybeSingle(),
+        admin
+          .from("petroleum_price_components")
+          .select("id, code")
+          .eq("id", componentId)
+          .maybeSingle(),
+      ])
+    if (productError || !product || product.is_active !== true) {
+      return NextResponse.json({ error: "Petroleum product is not active." }, { status: 400 })
+    }
+    if (
+      componentError ||
+      !component ||
+      !(PETROLEUM_LEVY_CODES as readonly string[]).includes(component.code)
+    ) {
+      return NextResponse.json({ error: "Levy is not managed here." }, { status: 400 })
+    }
+
+    const legalConfirmationRequired = applicability === "unverified"
+    const legalPosition = legalConfirmationRequired ? "legal_confirmation_required" : "confirmed"
+
+    const { data: ruleData, error: ruleError } = await admin.rpc(
+      "upsert_petroleum_tax_rule_draft",
+      {
+        p_rule_id: ruleId,
+        p_component_id: componentId,
+        p_product_id: productId,
+        p_source_id: sourceId,
+        p_pricing_window_id: null,
+        p_calculation_basis: "per_unit_fixed",
+        p_basis_unit: product.unit,
+        p_rate_percent: null,
+        p_fixed_amount: fixedAmount,
+        p_percentage_base: null,
+        p_rounding_scale: 2,
+        p_rounding_method: "half_up",
+        p_currency_code: "GHS",
+        p_effective_start_date: effectiveStart,
+        p_effective_end_date: effectiveEnd,
+        p_override_of_rule_id: null,
+        p_override_kind: null,
+        p_legal_confirmation_required: legalConfirmationRequired,
+        p_accounting_review_required: false,
+        p_submit_for_review: submitForReview,
+        p_performed_by: user.id,
+      }
+    )
+    if (ruleError) {
+      return NextResponse.json({ error: ruleError.message }, { status: 400 })
+    }
+
+    const { data: applicabilityData, error: applicabilityError } = await admin.rpc(
+      "upsert_petroleum_levy_applicability",
+      {
+        p_applicability_id: applicabilityId,
+        p_product_id: productId,
+        p_component_id: componentId,
+        p_source_id: sourceId,
+        p_effective_start_date: effectiveStart,
+        p_effective_end_date: effectiveEnd,
+        p_applicability: applicability,
+        p_legal_position: legalPosition,
+        p_notes: notes,
+        p_submit_for_review: submitForReview,
+        p_performed_by: user.id,
+      }
+    )
+    if (applicabilityError) {
+      return NextResponse.json(
+        {
+          error: applicabilityError.message,
+          rule_id: (Array.isArray(ruleData) ? ruleData[0] : ruleData)?.id ?? null,
+        },
+        { status: 400 }
+      )
+    }
+
+    return NextResponse.json(
+      {
+        rule: Array.isArray(ruleData) ? ruleData[0] : ruleData,
+        applicability: Array.isArray(applicabilityData)
+          ? applicabilityData[0]
+          : applicabilityData,
+      },
+      { status: 201 }
+    )
+  } catch (err: any) {
+    console.error("POST /api/service/petroleum-tax/levy-rates error:", err)
+    return NextResponse.json({ error: err.message || "Internal error" }, { status: 500 })
+  }
+}

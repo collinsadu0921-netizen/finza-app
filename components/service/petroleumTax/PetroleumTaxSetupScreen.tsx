@@ -59,6 +59,12 @@ export default function PetroleumTaxSetupScreen() {
             View tax rules
           </Link>
           <Link
+            href="/service/petroleum-tax/levy-rates"
+            className="mt-4 ml-3 inline-flex items-center rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-50 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-950/40"
+          >
+            Levy rates
+          </Link>
+          <Link
             href="/service/petroleum-tax/imports"
             className="mt-4 ml-3 inline-flex items-center rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-50 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-950/40"
           >
