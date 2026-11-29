@@ -224,18 +224,6 @@ export async function POST(
           { status: revalidation.status }
         )
       }
-      if (revalidation.sptDue) {
-        return NextResponse.json(
-          {
-            success: false,
-            error:
-              "Special Petroleum Tax is due on this petroleum supply, but no verified invoice-side SPT liability posting or approved batch linkage exists. Keep the invoice in draft until an approved SPT accounting policy and batch linkage are configured.",
-            message: "SPT accounting unresolved",
-            code: "PETROLEUM_SPT_ACCOUNTING_UNRESOLVED",
-          },
-          { status: 422 }
-        )
-      }
     }
 
     try {

@@ -137,15 +137,29 @@ describe("POST /api/invoices/[id]/send — petroleum evidence gate", () => {
     expect(body.success).toBe(false)
   })
 
-  it("fails closed when SPT accounting is unresolved", async () => {
+  it("allows SPT when the approved policy has resolved the accounting treatment", async () => {
     ;(revalidatePetroleumInvoiceEvidence as jest.Mock).mockResolvedValue({
       ok: true,
       hasPetroleumLines: true,
       sptDue: true,
+      sptTreatments: ["omc_remits"],
+    })
+    const response = await POST(request(), { params: Promise.resolve({ id: INVOICE_ID }) })
+    const body = await response.json()
+    expect(response.status).toBe(200)
+    expect(body.success).toBe(true)
+  })
+
+  it("fails closed when the SPT policy is unresolved", async () => {
+    ;(revalidatePetroleumInvoiceEvidence as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 422,
+      code: "PETROLEUM_SPT_POLICY_UNRESOLVED",
+      error: "No approved SPT policy covers this product and date.",
     })
     const response = await POST(request(), { params: Promise.resolve({ id: INVOICE_ID }) })
     const body = await response.json()
     expect(response.status).toBe(422)
-    expect(body.code).toBe("PETROLEUM_SPT_ACCOUNTING_UNRESOLVED")
+    expect(body.code).toBe("PETROLEUM_SPT_POLICY_UNRESOLVED")
   })
 })

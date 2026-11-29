@@ -1,15 +1,15 @@
 /**
- * Customer Invoice ↔ Petroleum Tax adapter (Stage 14).
+ * Customer Invoice ↔ Petroleum Tax adapter (Stage 14 / Fix 05).
  *
  * Reuses the existing approved petroleum configuration and the same pure
  * calculation builder used by Supplier Bills. Customer invoices treat the
  * levies as INCLUDED in the OMC's commercial selling price: the breakdown is
- * disclosure only and never changes the invoice total, tax_lines, revenue, AR
- * or any statutory payable.
+ * disclosure and never changes the invoice total.
  *
- * Separate customer charging is deliberately not enabled. No approved policy
- * currently establishes it, and creating another statutory payable would risk
- * double counting with the petroleum batch posting.
+ * Statutory accounting is policy-driven. Where the approved SPT policy says
+ * `omc_remits`, the invoice posting recognises an SPT payable out of the
+ * tax-inclusive price. Where it says `bidec_remits`, SPT is accounted for
+ * upstream and the invoice retains disclosure only.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js"
