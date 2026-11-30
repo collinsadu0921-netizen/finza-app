@@ -38,7 +38,6 @@ import {
   workspaceBusinessIndustry,
 } from "@/lib/sidebar/sidebarWorkspaceBusiness"
 import { filterServiceNavSections } from "@/lib/nav/filterServiceNavSections"
-import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
 import { petroleumTaxNavItem } from "@/lib/service/petroleumTax/petroleumTaxNav"
 import {
   getServiceSidebarNavIcon,
@@ -479,16 +478,14 @@ export default function Sidebar() {
     }
     ;(async () => {
       try {
-        // Wait for the browser session to hydrate before the RLS-scoped read.
-        const {
-          data: { user },
-        } = await supabase.auth.getUser()
-        if (!user) {
-          if (!cancelled) setPetroleumTaxEnabled(false)
-          return
-        }
-        const enabled = await isPetroleumTaxModuleEnabled(supabase, targetBusinessId)
-        if (!cancelled) setPetroleumTaxEnabled(enabled)
+        // Use the server probe so nav visibility matches the cookie-authenticated
+        // page access, without racing browser session hydration.
+        const response = await fetch(
+          `/api/service/petroleum-tax/availability?business_id=${encodeURIComponent(targetBusinessId)}`,
+          { cache: "no-store" }
+        )
+        const payload = response.ok ? await response.json() : { enabled: false }
+        if (!cancelled) setPetroleumTaxEnabled(payload.enabled === true)
       } catch (err) {
         console.error("Error loading Petroleum Tax module availability:", err)
         if (!cancelled) setPetroleumTaxEnabled(false)
