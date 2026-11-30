@@ -45,10 +45,14 @@ function formatRate(row: LevyRateRow) {
 }
 
 export default function PetroleumLevyRatesManager({
+  businessId,
   canManage,
+  canApprove,
   initialCatalogue,
 }: {
+  businessId: string
   canManage: boolean
+  canApprove: boolean
   initialCatalogue: LevyRatesCatalogue
 }) {
   const [data, setData] = useState<LevyRatesCatalogue>(initialCatalogue)
@@ -76,9 +80,10 @@ export default function PetroleumLevyRatesManager({
     setLoading(true)
     setError("")
     try {
-      const response = await fetch("/api/service/petroleum-tax/levy-rates", {
-        cache: "no-store",
-      })
+      const response = await fetch(
+        `/api/service/petroleum-tax/levy-rates?business_id=${encodeURIComponent(businessId)}`,
+        { cache: "no-store" }
+      )
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.error || "Could not load levy rates.")
       setData(body as LevyRatesCatalogue)
@@ -87,7 +92,7 @@ export default function PetroleumLevyRatesManager({
     } finally {
       setLoading(false)
     }
-  }, [canManage])
+  }, [businessId, canManage])
 
   useEffect(() => {
     if (canManage) void load()
@@ -96,11 +101,14 @@ export default function PetroleumLevyRatesManager({
   const sortedRates = useMemo(
     () =>
       [...data.rates].sort((a, b) => {
+        const scopeA = a.business_id === businessId ? 0 : 1
+        const scopeB = b.business_id === businessId ? 0 : 1
+        if (scopeA !== scopeB) return scopeA - scopeB
         if (a.product !== b.product) return String(a.product).localeCompare(String(b.product))
         if (a.component !== b.component) return String(a.component).localeCompare(String(b.component))
         return b.effective_start_date.localeCompare(a.effective_start_date)
       }),
-    [data.rates]
+    [businessId, data.rates]
   )
 
   function resetForm() {
@@ -140,6 +148,7 @@ export default function PetroleumLevyRatesManager({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          business_id: businessId,
           fixed_amount: form.fixedAmount,
           effective_start_date: form.effectiveStart,
           effective_end_date: form.effectiveEnd,
@@ -170,6 +179,7 @@ export default function PetroleumLevyRatesManager({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          business_id: businessId,
           rule_id: row.rule_id,
           applicability_id: row.applicability_id,
         }),
@@ -196,6 +206,7 @@ export default function PetroleumLevyRatesManager({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          business_id: businessId,
           rule_id: row.rule_id,
           applicability_id: row.applicability_id,
           reason,
@@ -222,7 +233,8 @@ export default function PetroleumLevyRatesManager({
                 Add or update a levy rate
               </h2>
               <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                A different authorized platform administrator must approve a submitted change.
+                Changes apply only to this business. The business owner or an accountant must
+                approve a submitted change, and you cannot approve your own proposal.
               </p>
             </div>
             <button
@@ -373,8 +385,9 @@ export default function PetroleumLevyRatesManager({
       <section className="rounded-xl border border-gray-200 bg-white p-6 shadow dark:border-gray-700 dark:bg-gray-800">
         <h2 className="text-sm font-semibold text-gray-900 dark:text-white">Configured levy rates</h2>
         <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          Approved rates apply to Supplier Bills and Customer Invoices by transaction date.
-          Superseded rates remain for historical documents.
+          Approved business rates override the platform baseline for this business's Supplier Bills
+          and Customer Invoices by transaction date. Superseded rates remain for historical
+          documents. {!canManage && "Read-only: the owner, an administrator or an accountant can manage rates."}
         </p>
 
         {error && (
@@ -397,6 +410,7 @@ export default function PetroleumLevyRatesManager({
                 <tr className="border-b border-gray-200 text-xs uppercase tracking-wide text-gray-500 dark:border-gray-700 dark:text-gray-400">
                   <th className="py-2 pr-4">Product</th>
                   <th className="py-2 pr-4">Levy</th>
+                  <th className="py-2 pr-4">Scope</th>
                   <th className="py-2 pr-4">Rate</th>
                   <th className="py-2 pr-4">Effective from</th>
                   <th className="py-2 pr-4">Effective to</th>
@@ -423,6 +437,11 @@ export default function PetroleumLevyRatesManager({
                       <div className="text-xs text-gray-500 dark:text-gray-400">
                         {row.component_name}
                       </div>
+                    </td>
+                    <td className="py-2 pr-4">
+                      <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
+                        {row.business_id === businessId ? "This business" : "Platform baseline"}
+                      </span>
                     </td>
                     <td className="py-2 pr-4 font-medium text-gray-900 dark:text-gray-100">
                       {formatRate(row)}
@@ -451,6 +470,7 @@ export default function PetroleumLevyRatesManager({
                       <td className="py-2">
                         <div className="flex flex-wrap gap-2">
                           {(row.status === "draft" || row.status === "unverified") &&
+                            row.business_id === businessId &&
                             row.rule_id &&
                             row.applicability_id && (
                               <button
@@ -462,6 +482,8 @@ export default function PetroleumLevyRatesManager({
                               </button>
                             )}
                           {row.status === "pending_review" &&
+                            row.business_id === businessId &&
+                            canApprove &&
                             row.rule_id &&
                             row.applicability_id && (
                               <>

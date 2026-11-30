@@ -18,6 +18,18 @@ class Query {
   gte(column: string, value: unknown) { this.filters.push((row) => row[column] >= value); return this }
   lte(column: string, value: unknown) { this.filters.push((row) => row[column] <= value); return this }
   is(column: string, value: unknown) { this.filters.push((row) => row[column] === value); return this }
+  or(expression: string) {
+    const clauses = expression.split(",")
+    this.filters.push((row) =>
+      clauses.some((clause) => {
+        const [column, op, value] = clause.split(".")
+        if (op === "is" && value === "null") return (row[column] ?? null) === null
+        if (op === "eq") return row[column] === value
+        return false
+      })
+    )
+    return this
+  }
   order() { return this }
   limit() { return this }
   rows() {

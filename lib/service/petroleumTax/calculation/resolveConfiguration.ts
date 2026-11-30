@@ -76,12 +76,31 @@ export function selectApplicableApplicability(
   productId: string,
   date: string
 ): LevyApplicabilityView[] {
-  return rows.filter(
+  const matching = rows.filter(
     (row) =>
       row.product_id === productId &&
       row.status === "approved" &&
       isEffectiveOn(row, date)
   )
+
+  // A business-specific decision overrides the platform baseline for that
+  // product/levy; baseline coverage is still used for other components.
+  const byComponent = new Map<string, LevyApplicabilityView[]>()
+  for (const row of matching) {
+    const list = byComponent.get(row.component_id) ?? []
+    list.push(row)
+    byComponent.set(row.component_id, list)
+  }
+
+  const resolved: LevyApplicabilityView[] = []
+  for (const list of byComponent.values()) {
+    const businessRows = list.filter((row) => row.business_id != null)
+    const pool = businessRows.length > 0 ? businessRows : list.filter((row) => row.business_id == null)
+    // The database exclusion constraint guarantees one approved row per
+    // scope/component/product/date.
+    resolved.push(pool[0])
+  }
+  return resolved
 }
 
 /**
@@ -95,13 +114,19 @@ export function selectApplicableRule(
   productId: string,
   date: string
 ): { rule: RuleView | null; baseRule: RuleView | null; reason: string | null } {
-  const candidate = rules.filter(
+  const matching = rules.filter(
     (rule) =>
       rule.component_id === componentId &&
       rule.product_id === productId &&
       rule.status === "approved" &&
       isEffectiveOn(rule, date)
   )
+  // Business-specific rates override the platform baseline. If a business has
+  // any approved rate for this component/product/date, the baseline is ignored.
+  const businessRows = matching.filter((rule) => rule.business_id != null)
+  const candidate = businessRows.length > 0
+    ? businessRows
+    : matching.filter((rule) => rule.business_id == null)
 
   const overrides = candidate
     .filter((rule) => rule.override_of_rule_id != null)
@@ -202,15 +227,16 @@ export async function loadCalculationConfiguration(
     supabase
       .from("petroleum_product_levy_applicability")
       .select(
-        "id, product_id, component_id, effective_start_date, effective_end_date, applicability, legal_position, status"
+        "id, business_id, product_id, component_id, effective_start_date, effective_end_date, applicability, legal_position, status"
       )
       .in("product_id", productIds.length > 0 ? productIds : ["00000000-0000-0000-0000-000000000000"])
       .eq("status", "approved")
+      .or(`business_id.is.null,business_id.eq.${businessId}`)
       .limit(2000),
     supabase
       .from("petroleum_tax_rules")
       .select(
-        `id, version, component_id, product_id, calculation_basis, basis_unit, rate_percent,
+        `id, business_id, version, component_id, product_id, calculation_basis, basis_unit, rate_percent,
          fixed_amount, percentage_base, rounding_scale, rounding_method,
          effective_start_date, effective_end_date, override_of_rule_id, override_kind,
          status, source_id, pricing_window_id, legal_confirmation_required,
@@ -218,6 +244,7 @@ export async function loadCalculationConfiguration(
       )
       .in("product_id", productIds.length > 0 ? productIds : ["00000000-0000-0000-0000-000000000000"])
       .eq("status", "approved")
+      .or(`business_id.is.null,business_id.eq.${businessId}`)
       .limit(2000),
     supabase
       .from("petroleum_tax_liability_configs")
@@ -264,6 +291,7 @@ export async function loadCalculationConfiguration(
 
   const applicability: LevyApplicabilityView[] = ((applicabilityRes.data ?? []) as Row[]).map((row) => ({
     id: row.id as string,
+    business_id: (row.business_id as string | null) ?? null,
     product_id: row.product_id as string,
     component_id: row.component_id as string,
     effective_start_date: row.effective_start_date as string,
@@ -281,6 +309,7 @@ export async function loadCalculationConfiguration(
 
   const rules: RuleView[] = ((rulesRes.data ?? []) as Row[]).map((row) => ({
     id: row.id as string,
+    business_id: (row.business_id as string | null) ?? null,
     version: row.version as number,
     component_id: row.component_id as string,
     product_id: row.product_id as string,

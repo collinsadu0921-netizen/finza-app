@@ -7,8 +7,8 @@ import PetroleumLevyRatesManager from "@/components/service/petroleumTax/Petrole
 import { loadPracticeClientBooksPage } from "@/lib/practice/loadPracticeClientBooksPage"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { resolvePetroleumTaxPageAccess } from "@/lib/service/petroleumTax/petroleumTaxPageAccess"
-import { isPetroleumTaxApprover } from "@/lib/service/petroleumTax/petroleumTaxAdmins"
 import { loadPetroleumLevyRatesCatalogue } from "@/lib/service/petroleumTax/levyRatesLoader"
+import { getUserRole } from "@/lib/userRoles"
 
 export const metadata = {
   title: "Petroleum levy rates — Finza",
@@ -21,9 +21,10 @@ type Props = {
 /**
  * Levy Rates area of the Petroleum Tax module.
  *
- * Every signed-in user with module access sees approved rates and superseded
- * history (RLS-scoped). Only authorized platform administrators can propose,
- * submit, approve or reject changes through the existing maker/checker RPCs.
+ * Every module user sees approved rates/history for their business plus the
+ * platform baseline. The business owner, administrators and accountants can
+ * propose/submit rates; the owner or an accountant can approve/reject, always
+ * subject to maker/checker separation.
  */
 export default async function ServicePetroleumTaxLevyRatesPage({ searchParams }: Props) {
   const { context, businessId } = await loadPracticeClientBooksPage(searchParams)
@@ -33,21 +34,23 @@ export default async function ServicePetroleumTaxLevyRatesPage({ searchParams }:
   if (access.kind === "unavailable") {
     notFound()
   }
+  const scopedBusinessId = access.businessId
 
   const [catalogue, userResult] = await Promise.all([
-    loadPetroleumLevyRatesCatalogue(supabase),
+    loadPetroleumLevyRatesCatalogue(supabase, scopedBusinessId),
     supabase.auth.getUser(),
   ])
-  const canManage = userResult.data.user
-    ? isPetroleumTaxApprover(userResult.data.user)
-    : false
+  const userId = userResult.data.user?.id ?? null
+  const role = userId ? await getUserRole(supabase, userId, scopedBusinessId) : null
+  const canManage = ["owner", "admin", "accountant"].includes(role ?? "")
+  const canApprove = ["owner", "accountant"].includes(role ?? "")
 
   const screen = (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 via-white to-gray-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 lg:px-8">
         <PageHeader
           title="Petroleum levy rates"
-          subtitle="Configured statutory levies by product, with effective dates, approval status and history."
+          subtitle="Your business's statutory levy rates by product, with effective dates, approval status and history."
           actions={
             <Link
               href="/service/petroleum-tax/rules"
@@ -59,12 +62,18 @@ export default async function ServicePetroleumTaxLevyRatesPage({ searchParams }:
         />
 
         <p className="mb-6 text-sm text-gray-500 dark:text-gray-400">
-          Rates are maintained with maker/checker separation. Approved rates become available to
-          calculations for the relevant transaction dates; previous approved rates are preserved for
-          historical documents. Pending or unverified rates are clearly marked and are not used.
+          Rates are maintained for this business only. The business owner, administrators and
+          accountants can propose changes; the owner or an accountant must approve them, and no one
+          can approve their own proposal. Approved rates apply to this business's Supplier Bills and
+          Customer Invoices by transaction date; previous versions remain for historical documents.
         </p>
 
-        <PetroleumLevyRatesManager canManage={canManage} initialCatalogue={catalogue} />
+        <PetroleumLevyRatesManager
+          businessId={scopedBusinessId}
+          canManage={canManage}
+          canApprove={canApprove}
+          initialCatalogue={catalogue}
+        />
       </div>
     </div>
   )

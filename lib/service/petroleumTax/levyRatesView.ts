@@ -22,6 +22,7 @@ export type LevyRateStatus =
 
 export type LevyRateRow = {
   id: string
+  business_id: string | null
   applicability_id: string | null
   rule_id: string | null
   product_id: string
@@ -90,12 +91,13 @@ export function buildLevyRatesCatalogue(input: {
 }): LevyRatesCatalogue {
   const { products, components, sources, rules, applicability } = input
 
-  const rulesFor = (productId: string, componentId: string, start: string, end: string) =>
+  const rulesFor = (productId: string, componentId: string, start: string, end: string, businessId: string | null) =>
     rules
       .filter(
         (rule) =>
           rule.product_id === productId &&
           rule.component_id === componentId &&
+          (rule.business_id ?? null) === businessId &&
           rule.effective_start_date <= end &&
           rule.effective_end_date >= start
       )
@@ -106,12 +108,14 @@ export function buildLevyRatesCatalogue(input: {
       row.product_id,
       row.component_id,
       row.effective_start_date,
-      row.effective_end_date
+      row.effective_end_date,
+      row.business_id ?? null
     )[0] ?? null
     const product = products.find((p) => p.id === row.product_id)
     const component = components.find((c) => c.id === row.component_id)
     return {
       id: `${row.product_id}:${row.component_id}:${row.effective_start_date}:${row.id}`,
+      business_id: (row.business_id as string | null) ?? null,
       applicability_id: row.id,
       rule_id: rule?.id ?? null,
       product_id: row.product_id,
@@ -150,6 +154,7 @@ export function buildLevyRatesCatalogue(input: {
         row.rule_id === rule.id ||
         (row.product_id === rule.product_id &&
           row.component_id === rule.component_id &&
+          (row.business_id ?? null) === ((rule.business_id as string | null) ?? null) &&
           row.effective_start_date <= rule.effective_end_date &&
           row.effective_end_date >= rule.effective_start_date)
     )
@@ -158,6 +163,7 @@ export function buildLevyRatesCatalogue(input: {
     const component = components.find((c) => c.id === rule.component_id)
     rates.push({
       id: `${rule.product_id}:${rule.component_id}:rule:${rule.id}`,
+      business_id: (rule.business_id as string | null) ?? null,
       applicability_id: null,
       rule_id: rule.id,
       product_id: rule.product_id,

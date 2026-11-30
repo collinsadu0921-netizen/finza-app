@@ -82,6 +82,7 @@ export type StatutoryBuildContext = {
 function mapRule(row: Row): RuleView {
   return {
     id: row.id,
+    business_id: row.business_id ?? null,
     version: Number(row.version),
     component_id: row.component_id,
     product_id: row.product_id,
@@ -177,6 +178,7 @@ function buildHistoricalConfiguration(params: {
     if (!wasApprovedBy(row, params.date)) continue
     const mapped: LevyApplicabilityView = {
       id: row.id,
+      business_id: row.business_id ?? null,
       product_id: row.product_id,
       component_id: row.component_id,
       effective_start_date: row.effective_start_date,
@@ -448,13 +450,14 @@ export async function loadStatutoryBuildContext(
     ? await supabase
         .from("petroleum_tax_rules")
         .select(
-          `id, version, component_id, product_id, calculation_basis, basis_unit, rate_percent,
+          `id, business_id, version, component_id, product_id, calculation_basis, basis_unit, rate_percent,
            fixed_amount, percentage_base, rounding_scale, rounding_method,
            effective_start_date, effective_end_date, override_of_rule_id, override_kind,
            status, source_id, pricing_window_id, legal_confirmation_required, approved_at,
            petroleum_reference_sources(id, issuing_authority, document_title, version_label)`
         )
         .in("product_id", productIdArray)
+        .or(`business_id.is.null,business_id.eq.${businessId}`)
         .limit(5000)
     : { data: [] } as any
   const ruleViews = ((ruleRows ?? []) as Row[]).map(mapRule)
@@ -464,9 +467,10 @@ export async function loadStatutoryBuildContext(
     ? await supabase
         .from("petroleum_product_levy_applicability")
         .select(
-          "id, product_id, component_id, effective_start_date, effective_end_date, applicability, legal_position, status, approved_at"
+          "id, business_id, product_id, component_id, effective_start_date, effective_end_date, applicability, legal_position, status, approved_at"
         )
         .in("product_id", productIdArray)
+        .or(`business_id.is.null,business_id.eq.${businessId}`)
         .limit(5000)
     : { data: [] } as any
 

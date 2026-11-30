@@ -1,27 +1,35 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getPetroleumTaxRuleAdminContext } from "@/lib/service/petroleumTax/ruleAdminAuth"
 import {
   PETROLEUM_LEVY_CODES,
   buildLevyRatesCatalogue,
 } from "@/lib/service/petroleumTax/levyRatesView"
+import {
+  isLevyRateAuthFailure,
+  requireLevyRateApiContext,
+} from "@/lib/service/petroleumTax/levyRateApiAuth"
 
 /**
- * Platform-administrator Levy Rates management.
+ * Business-scoped Levy Rates management.
  *
- * GET  — levy catalogue plus every rule/applicability status (drafts and
- *        pending reviews included; this route is platform-admin only).
- * POST — create/update a draft rate rule and its applicability decision,
+ * GET  — business rates (all statuses) plus the platform baseline.
+ * POST — create/update a draft rate and its applicability for THIS business,
  *        optionally submitting both for maker/checker review.
  *
- * All writes still flow through the existing atomic rule/applicability RPCs,
- * so actor validation, effective-date checks and approvals are unchanged.
+ * Authorization and tenant isolation are enforced by the business-role guard
+ * and by the database RPCs (business membership + business_id scope checks).
  */
 
-export async function GET() {
+const MANAGER_ROLES = ["owner", "admin", "accountant"] as const
+
+export async function GET(request: NextRequest) {
   try {
-    const auth = await getPetroleumTaxRuleAdminContext()
-    if (!auth.ok) return auth.response
-    const { admin } = auth
+    const businessId = request.nextUrl.searchParams.get("business_id")
+    const auth = await requireLevyRateApiContext(businessId, {
+      allowedRoles: [...MANAGER_ROLES],
+    })
+    if (isLevyRateAuthFailure(auth)) return auth.response
+    const { admin, businessId: scopedBusinessId } = auth
+    const scope = `business_id.is.null,business_id.eq.${scopedBusinessId}`
 
     const [productsRes, componentsRes, sourcesRes, rulesRes, applicabilityRes] = await Promise.all([
       admin
@@ -41,7 +49,7 @@ export async function GET() {
       admin
         .from("petroleum_tax_rules")
         .select(
-          `id, component_id, product_id, source_id, version, calculation_basis,
+          `id, business_id, component_id, product_id, source_id, version, calculation_basis,
            basis_unit, rate_percent, fixed_amount, currency_code,
            effective_start_date, effective_end_date, legal_confirmation_required,
            accounting_review_required, status, created_by, submitted_by, approved_by,
@@ -49,15 +57,17 @@ export async function GET() {
            petroleum_price_components(code, name),
            petroleum_products(code, name, unit)`
         )
+        .or(scope)
         .order("effective_start_date", { ascending: false }),
       admin
         .from("petroleum_product_levy_applicability")
         .select(
-          `id, product_id, component_id, source_id, version,
+          `id, business_id, product_id, component_id, source_id, version,
            effective_start_date, effective_end_date, applicability, legal_position,
            status, notes, created_by, submitted_by, approved_by,
            created_at, submitted_at, approved_at, superseded_by_applicability_id`
         )
+        .or(scope)
         .order("effective_start_date", { ascending: false }),
     ])
 
@@ -69,15 +79,17 @@ export async function GET() {
       applicabilityRes.error
     if (failure) throw failure
 
-    return NextResponse.json(
-      buildLevyRatesCatalogue({
+    return NextResponse.json({
+      business_id: scopedBusinessId,
+      role: auth.role,
+      ...buildLevyRatesCatalogue({
         products: (productsRes.data ?? []) as any[],
         components: (componentsRes.data ?? []) as any[],
         sources: (sourcesRes.data ?? []) as any[],
         rules: (rulesRes.data ?? []) as any[],
         applicability: (applicabilityRes.data ?? []) as any[],
-      })
-    )
+      }),
+    })
   } catch (err: any) {
     console.error("GET /api/service/petroleum-tax/levy-rates error:", err)
     return NextResponse.json({ error: err.message || "Internal error" }, { status: 500 })
@@ -86,14 +98,17 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const auth = await getPetroleumTaxRuleAdminContext()
-    if (!auth.ok) return auth.response
-    const { user, admin } = auth
-
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== "object") {
       return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
     }
+    const businessId = String(body.business_id ?? "").trim()
+    const auth = await requireLevyRateApiContext(businessId, {
+      allowedRoles: [...MANAGER_ROLES],
+    })
+    if (isLevyRateAuthFailure(auth)) return auth.response
+    const { userId, admin, businessId: scopedBusinessId } = auth
+
     const productId = String(body.product_id ?? "").trim()
     const componentId = String(body.component_id ?? "").trim()
     const sourceId = String(body.source_id ?? "").trim()
@@ -174,7 +189,8 @@ export async function POST(request: NextRequest) {
         p_legal_confirmation_required: legalConfirmationRequired,
         p_accounting_review_required: false,
         p_submit_for_review: submitForReview,
-        p_performed_by: user.id,
+        p_performed_by: userId,
+        p_business_id: scopedBusinessId,
       }
     )
     if (ruleError) {
@@ -194,7 +210,8 @@ export async function POST(request: NextRequest) {
         p_legal_position: legalPosition,
         p_notes: notes,
         p_submit_for_review: submitForReview,
-        p_performed_by: user.id,
+        p_performed_by: userId,
+        p_business_id: scopedBusinessId,
       }
     )
     if (applicabilityError) {

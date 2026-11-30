@@ -16,6 +16,7 @@ export type CalculationStatus =
 
 export type RuleView = {
   id: string
+  business_id: string | null
   version: number
   component_id: string
   product_id: string
@@ -92,6 +93,7 @@ export type LevyApplicabilityStatus = "required" | "not_applicable" | "unverifie
 
 export type LevyApplicabilityView = {
   id: string
+  business_id: string | null
   product_id: string
   component_id: string
   effective_start_date: string

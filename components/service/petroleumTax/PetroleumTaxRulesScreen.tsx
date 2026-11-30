@@ -105,7 +105,11 @@ export default function PetroleumTaxRulesScreen({ snapshot }: { snapshot: Petrol
         <p className="mb-6 text-sm text-gray-500 dark:text-gray-400">
           Read-only. Statutory rules and liability configurations are maintained and approved by
           Finza platform administrators with maker/checker separation; this business approves its
-          own accounting policies. No tax liabilities are calculated or posted here.
+          own accounting policies. Business-specific levy rates are managed on the{" "}
+          <Link href="/service/petroleum-tax/levy-rates" className="underline">
+            Levy Rates
+          </Link>{" "}
+          screen. No tax liabilities are calculated or posted here.
         </p>
 
         {/* Approved tax rules */}

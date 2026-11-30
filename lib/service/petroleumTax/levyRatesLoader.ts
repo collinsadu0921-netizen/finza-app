@@ -2,8 +2,9 @@
  * Server-side loader for the Levy Rates view.
  *
  * Runs under the ordinary (RLS-scoped) server client, so signed-in users see
- * APPROVED levy rates and SUPERSEDED history only. Drafts and pending reviews
- * are platform-internal and are loaded through the administrator API instead.
+ * APPROVED levy rates and SUPERSEDED history for their own business plus the
+ * platform baseline. Drafts and pending reviews are loaded through the
+ * business-authorized API instead.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js"
@@ -14,8 +15,10 @@ import {
 } from "./levyRatesView"
 
 export async function loadPetroleumLevyRatesCatalogue(
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  businessId: string
 ): Promise<LevyRatesCatalogue> {
+  const scope = `business_id.is.null,business_id.eq.${businessId}`
   const [productsRes, componentsRes, sourcesRes, rulesRes, applicabilityRes] = await Promise.all([
     supabase
       .from("petroleum_products")
@@ -34,21 +37,23 @@ export async function loadPetroleumLevyRatesCatalogue(
     supabase
       .from("petroleum_tax_rules")
       .select(
-        `id, component_id, product_id, source_id, version, calculation_basis,
+        `id, business_id, component_id, product_id, source_id, version, calculation_basis,
          basis_unit, rate_percent, fixed_amount, currency_code,
          effective_start_date, effective_end_date, legal_confirmation_required,
          accounting_review_required, status, created_by, submitted_by, approved_by,
          created_at, submitted_at, approved_at, superseded_by_rule_id`
       )
+      .or(scope)
       .order("effective_start_date", { ascending: false }),
     supabase
       .from("petroleum_product_levy_applicability")
       .select(
-        `id, product_id, component_id, source_id, version,
+        `id, business_id, product_id, component_id, source_id, version,
          effective_start_date, effective_end_date, applicability, legal_position,
          status, notes, created_by, submitted_by, approved_by,
          created_at, submitted_at, approved_at, superseded_by_applicability_id`
       )
+      .or(scope)
       .order("effective_start_date", { ascending: false }),
   ])
 

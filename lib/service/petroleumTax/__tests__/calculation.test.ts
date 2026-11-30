@@ -14,6 +14,7 @@ import { describe, it, expect } from "@jest/globals"
 import { calculateBatchComponents } from "../calculation/calculateBatch"
 import {
   resolveHistoricalWindow,
+  selectApplicableApplicability,
   selectApplicableRule,
   selectLiabilityConfig,
   selectPolicy,
@@ -48,6 +49,7 @@ const COMPONENTS: ComponentCatalogueView[] = [
 function makeRule(overrides: Partial<RuleView> & { id: string }): RuleView {
   return {
     version: 1,
+    business_id: null,
     component_id: COMP_SPT,
     product_id: PRODUCT_PETROL,
     calculation_basis: "per_unit_fixed",
@@ -123,6 +125,7 @@ function makePolicy(overrides: Partial<PolicyView> = {}): PolicyView {
 function makeApplicability(overrides: Partial<LevyApplicabilityView> = {}): LevyApplicabilityView {
   return {
     id: "applicability-1",
+    business_id: null,
     product_id: PRODUCT_PETROL,
     component_id: COMP_SPT,
     effective_start_date: "2026-01-01",
@@ -1141,5 +1144,42 @@ describe("Stage 11 Fix 01 - mandatory levy completeness", () => {
       (component) => component.component_code === "DEALER-MARGIN"
     )
     expect(margin?.calculated_amount).toBe("50.00")
+  })
+})
+
+describe("business-scoped levy selection", () => {
+  const BUSINESS_A = "business-a"
+  const BUSINESS_B = "business-b"
+
+  it("prefers a business rate over the platform baseline", () => {
+    const rules = [
+      makeRule({ id: "baseline", business_id: null, version: 4, fixed_amount: "0.46" }),
+      makeRule({ id: "business", business_id: BUSINESS_A, version: 1, fixed_amount: "2.13" }),
+    ]
+    const selected = selectApplicableRule(rules, COMP_SPT, PRODUCT_PETROL, "2026-06-15")
+    expect(selected.rule?.id).toBe("business")
+    expect(selected.rule?.business_id).toBe(BUSINESS_A)
+  })
+
+  it("keeps the baseline for a business without its own rate", () => {
+    const rules = [
+      makeRule({ id: "baseline", business_id: null, version: 4, fixed_amount: "0.46" }),
+      makeRule({ id: "business-a", business_id: BUSINESS_A, version: 1, fixed_amount: "2.13" }),
+    ]
+    // The loader only passes the caller's business scope plus the baseline, so
+    // BUSINESS_B sees the baseline row and never BUSINESS_A's rate.
+    const scopedForB = rules.filter((rule) => rule.business_id === null)
+    const selected = selectApplicableRule(scopedForB, COMP_SPT, PRODUCT_PETROL, "2026-06-15")
+    expect(selected.rule?.id).toBe("baseline")
+  })
+
+  it("prefers a business applicability over the baseline for that component", () => {
+    const rows = [
+      makeApplicability({ id: "baseline", business_id: null, applicability: "unverified", legal_position: "legal_confirmation_required" }),
+      makeApplicability({ id: "business", business_id: BUSINESS_A, applicability: "required" }),
+    ]
+    const selected = selectApplicableApplicability(rows, PRODUCT_PETROL, "2026-06-15")
+    expect(selected).toHaveLength(1)
+    expect(selected[0].id).toBe("business")
   })
 })

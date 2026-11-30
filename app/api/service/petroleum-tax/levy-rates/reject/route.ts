@@ -1,17 +1,23 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getPetroleumTaxRuleAdminContext } from "@/lib/service/petroleumTax/ruleAdminAuth"
+import {
+  isLevyRateAuthFailure,
+  requireLevyRateApiContext,
+} from "@/lib/service/petroleumTax/levyRateApiAuth"
 
 /**
- * Return a pending levy rate to draft. The reason is recorded on the
- * applicability note; the rate itself becomes editable again.
+ * Return a pending business levy rate to draft. The rejection and the
+ * rejecting administrator are recorded by the database RPC.
  */
 export async function POST(request: NextRequest) {
   try {
-    const auth = await getPetroleumTaxRuleAdminContext()
-    if (!auth.ok) return auth.response
-    const { user, admin } = auth
-
     const body = await request.json().catch(() => null)
+    const businessId = String(body?.business_id ?? "").trim()
+    const auth = await requireLevyRateApiContext(businessId, {
+      allowedRoles: ["owner", "accountant"],
+    })
+    if (isLevyRateAuthFailure(auth)) return auth.response
+    const { userId, admin, businessId: scopedBusinessId } = auth
+
     const ruleId = body?.rule_id ? String(body.rule_id) : ""
     const applicabilityId = body?.applicability_id ? String(body.applicability_id) : ""
     const reason = typeof body?.reason === "string" ? body.reason.trim() : ""
@@ -22,43 +28,15 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    const { data: applicability, error: lookupError } = await admin
-      .from("petroleum_product_levy_applicability")
-      .select("id, notes, status")
-      .eq("id", applicabilityId)
-      .maybeSingle()
-    if (lookupError || !applicability) {
-      return NextResponse.json({ error: "Applicability decision not found." }, { status: 404 })
-    }
-    if (applicability.status !== "pending_review") {
-      return NextResponse.json({ error: "Only pending levy rates can be rejected." }, { status: 400 })
-    }
-
-    const note = `${applicability.notes ? `${applicability.notes}\n` : ""}Rejected by ${user.id}${
-      reason ? `: ${reason}` : ""
-    }`
-
-    const { error: ruleError } = await admin
-      .from("petroleum_tax_rules")
-      .update({ status: "draft", submitted_by: null, submitted_at: null })
-      .eq("id", ruleId)
-      .eq("status", "pending_review")
-    if (ruleError) {
-      return NextResponse.json({ error: ruleError.message }, { status: 400 })
-    }
-
-    const { error: applicabilityError } = await admin
-      .from("petroleum_product_levy_applicability")
-      .update({
-        status: "draft",
-        submitted_by: null,
-        submitted_at: null,
-        notes: note,
-      })
-      .eq("id", applicabilityId)
-      .eq("status", "pending_review")
-    if (applicabilityError) {
-      return NextResponse.json({ error: applicabilityError.message }, { status: 400 })
+    const { error } = await admin.rpc("reject_petroleum_levy_rate", {
+      p_business_id: scopedBusinessId,
+      p_rule_id: ruleId,
+      p_applicability_id: applicabilityId,
+      p_performed_by: userId,
+      p_reason: reason || null,
+    })
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 })
     }
 
     return NextResponse.json({ ok: true })

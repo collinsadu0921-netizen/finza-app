@@ -1,18 +1,26 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getPetroleumTaxRuleAdminContext } from "@/lib/service/petroleumTax/ruleAdminAuth"
+import {
+  isLevyRateAuthFailure,
+  requireLevyRateApiContext,
+} from "@/lib/service/petroleumTax/levyRateApiAuth"
 
 /**
- * Approve one levy rate (rule + applicability) with maker/checker separation.
- * Any overlapping approved record for the same product/levy/period is
- * superseded atomically by the existing approval RPCs.
+ * Approve one business levy rate (rule + applicability).
+ *
+ * Approval requires the business owner or an accountant; the database also
+ * rejects self-approval and cross-business scope. Any overlapping approved
+ * record for the same business/product/levy/period is superseded atomically.
  */
 export async function POST(request: NextRequest) {
   try {
-    const auth = await getPetroleumTaxRuleAdminContext()
-    if (!auth.ok) return auth.response
-    const { user, admin } = auth
-
     const body = await request.json().catch(() => null)
+    const businessId = String(body?.business_id ?? "").trim()
+    const auth = await requireLevyRateApiContext(businessId, {
+      allowedRoles: ["owner", "accountant"],
+    })
+    if (isLevyRateAuthFailure(auth)) return auth.response
+    const { userId, admin, businessId: scopedBusinessId } = auth
+
     const ruleId = body?.rule_id ? String(body.rule_id) : ""
     const applicabilityId = body?.applicability_id ? String(body.applicability_id) : ""
     if (!ruleId || !applicabilityId) {
@@ -25,9 +33,10 @@ export async function POST(request: NextRequest) {
     const { data: rule, error: ruleLookupError } = await admin
       .from("petroleum_tax_rules")
       .select(
-        "id, product_id, component_id, effective_start_date, effective_end_date, status"
+        "id, business_id, product_id, component_id, effective_start_date, effective_end_date, status"
       )
       .eq("id", ruleId)
+      .eq("business_id", scopedBusinessId)
       .maybeSingle()
     if (ruleLookupError || !rule) {
       return NextResponse.json({ error: "Rate rule not found." }, { status: 404 })
@@ -36,9 +45,10 @@ export async function POST(request: NextRequest) {
     const { data: applicability, error: applicabilityLookupError } = await admin
       .from("petroleum_product_levy_applicability")
       .select(
-        "id, product_id, component_id, effective_start_date, effective_end_date, status"
+        "id, business_id, product_id, component_id, effective_start_date, effective_end_date, status"
       )
       .eq("id", applicabilityId)
+      .eq("business_id", scopedBusinessId)
       .maybeSingle()
     if (applicabilityLookupError || !applicability) {
       return NextResponse.json({ error: "Applicability decision not found." }, { status: 404 })
@@ -71,12 +81,14 @@ export async function POST(request: NextRequest) {
       admin
         .from("petroleum_tax_rules")
         .select("id, effective_start_date, effective_end_date")
+        .eq("business_id", scopedBusinessId)
         .eq("product_id", rule.product_id)
         .eq("component_id", rule.component_id)
         .eq("status", "approved"),
       admin
         .from("petroleum_product_levy_applicability")
         .select("id, effective_start_date, effective_end_date")
+        .eq("business_id", scopedBusinessId)
         .eq("product_id", applicability.product_id)
         .eq("component_id", applicability.component_id)
         .eq("status", "approved"),
@@ -100,8 +112,9 @@ export async function POST(request: NextRequest) {
       "approve_petroleum_tax_rule",
       {
         p_rule_id: ruleId,
-        p_approved_by: user.id,
+        p_approved_by: userId,
         p_supersedes_rule_id: overlappingRule[0]?.id ?? null,
+        p_business_id: scopedBusinessId,
       }
     )
     if (ruleError) {
@@ -112,8 +125,9 @@ export async function POST(request: NextRequest) {
       "approve_petroleum_levy_applicability",
       {
         p_applicability_id: applicabilityId,
-        p_approved_by: user.id,
+        p_approved_by: userId,
         p_supersedes_applicability_id: overlappingApplicability[0]?.id ?? null,
+        p_business_id: scopedBusinessId,
       }
     )
     if (applicabilityError) {
