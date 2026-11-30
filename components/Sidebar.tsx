@@ -479,6 +479,14 @@ export default function Sidebar() {
     }
     ;(async () => {
       try {
+        // Wait for the browser session to hydrate before the RLS-scoped read.
+        const {
+          data: { user },
+        } = await supabase.auth.getUser()
+        if (!user) {
+          if (!cancelled) setPetroleumTaxEnabled(false)
+          return
+        }
         const enabled = await isPetroleumTaxModuleEnabled(supabase, targetBusinessId)
         if (!cancelled) setPetroleumTaxEnabled(enabled)
       } catch (err) {
