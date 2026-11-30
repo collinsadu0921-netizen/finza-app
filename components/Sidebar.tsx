@@ -470,7 +470,7 @@ export default function Sidebar() {
     let cancelled = false
     const targetBusinessId =
       effectiveIndustry === "service" && !isAccountantFirmUser
-        ? urlBusinessId ?? serviceBusinessId
+        ? urlBusinessId ?? serviceBusinessId ?? ctxBusiness?.id ?? null
         : null
     if (!targetBusinessId) {
       setPetroleumTaxEnabled(false)
@@ -494,7 +494,7 @@ export default function Sidebar() {
     return () => {
       cancelled = true
     }
-  }, [effectiveIndustry, isAccountantFirmUser, urlBusinessId, serviceBusinessId])
+  }, [effectiveIndustry, isAccountantFirmUser, urlBusinessId, serviceBusinessId, ctxBusiness?.id])
 
   const getMenuSections = (): MenuSection[] => {
     // If industry is not loaded yet and we don't have service deep-link context, return empty array (no menu)
