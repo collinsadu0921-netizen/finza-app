@@ -159,7 +159,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
       "Only sent invoices affect your unpaid totals and most tax reports — quotes and proformas are preparatory.",
     ],
     relatedLinks: [
-      { label: "Quotes", href: "/service/quotes" },
+      { label: "Quotes", href: "/service/estimates" },
       { label: "Proforma invoices", href: "/service/proforma" },
       { label: "Invoices", href: "/service/invoices" },
     ],
@@ -179,7 +179,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
       "When the customer accepts, convert the quote to an invoice (see related guide).",
     ],
     relatedLinks: [
-      { label: "Quotes", href: "/service/quotes" },
+      { label: "Quotes", href: "/service/estimates" },
       { label: "Create a quote", href: "/service/estimates/new" },
     ],
   },
@@ -197,7 +197,7 @@ export const HELP_ARTICLES: HelpArticle[] = [
       "Send the invoice when you are ready to collect payment.",
     ],
     relatedLinks: [
-      { label: "Quotes", href: "/service/quotes" },
+      { label: "Quotes", href: "/service/estimates" },
       { label: "Invoices", href: "/service/invoices" },
     ],
   },

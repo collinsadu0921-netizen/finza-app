@@ -71,8 +71,9 @@ export function isServiceSidebarNavItemActive(
     return p === "/dashboard" || p === "/retail/dashboard"
   }
 
-  // Quotes nav uses /service/quotes (alias); estimates are the internal model for quotes.
-  if (itemBase === "/service/quotes") {
+  // Quotes nav targets the canonical /service/estimates list, but quote detail
+  // pages still live under the legacy /estimates and /quotes paths.
+  if (itemBase === "/service/quotes" || itemBase === "/service/estimates") {
     return (
       p === "/service/quotes" ||
       p === "/service/estimates" ||

@@ -478,7 +478,11 @@ export default function Sidebar() {
             { label: "Customers", route: "/service/customers", minTier: "starter" },
             {
               label: "Quotes",
-              route: buildServiceRoute("/service/quotes", effectiveServiceBusinessId ?? undefined),
+              // Link to the canonical estimates list. `/service/quotes` is a
+              // server-redirect alias; navigating to it client-side makes the
+              // App Router commit the redirect stub and can crash the RSC
+              // flight stream (Next 16 + redirect() + concurrent state updates).
+              route: buildServiceRoute("/service/estimates", effectiveServiceBusinessId ?? undefined),
               minTier: "starter",
             },
             { label: "Proposals", route: "/service/proposals", minTier: "starter" },
@@ -782,7 +786,7 @@ export default function Sidebar() {
 
   /** Warm common service routes so Dashboard / Invoices feel instant after sidebar paints. */
   const servicePrefetchPathSet = useMemo(
-    () => new Set(["/service/dashboard", "/service/invoices"]),
+    () => new Set(["/service/dashboard", "/service/invoices", "/service/estimates"]),
     []
   )
 
