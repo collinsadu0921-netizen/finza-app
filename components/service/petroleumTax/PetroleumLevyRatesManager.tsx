@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type {
   LevyRateRow,
   LevyRatesCatalogue,
@@ -55,6 +55,7 @@ export default function PetroleumLevyRatesManager({
 }) {
   const [data, setData] = useState<LevyRatesCatalogue>(initialCatalogue)
   const [loading, setLoading] = useState(false)
+  const loadSeq = useRef(0)
   const [error, setError] = useState("")
   const [message, setMessage] = useState("")
   const [saving, setSaving] = useState(false)
@@ -79,6 +80,7 @@ export default function PetroleumLevyRatesManager({
 
   const load = useCallback(async () => {
     if (!canManage) return
+    const seq = ++loadSeq.current
     setLoading(true)
     setError("")
     try {
@@ -88,11 +90,13 @@ export default function PetroleumLevyRatesManager({
       )
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.error || "Could not load levy rates.")
-      setData(body as LevyRatesCatalogue)
+      if (seq === loadSeq.current) setData(body as LevyRatesCatalogue)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load levy rates.")
+      if (seq === loadSeq.current) {
+        setError(err instanceof Error ? err.message : "Could not load levy rates.")
+      }
     } finally {
-      setLoading(false)
+      if (seq === loadSeq.current) setLoading(false)
     }
   }, [businessId, canManage])
 
