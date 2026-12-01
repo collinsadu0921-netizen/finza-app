@@ -149,6 +149,9 @@ export default function PetroleumLevyRatesManager({
         body: JSON.stringify({
           ...form,
           business_id: businessId,
+          product_id: form.productId,
+          component_id: form.componentId,
+          source_id: form.sourceId,
           fixed_amount: form.fixedAmount,
           effective_start_date: form.effectiveStart,
           effective_end_date: form.effectiveEnd,
