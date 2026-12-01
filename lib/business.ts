@@ -90,6 +90,33 @@ export async function getAllUserBusinesses(
 
 // ─── Get one business (respects localStorage workspace preference) ────────────
 
+export async function getBusinessForUser(
+  supabase: SupabaseClient,
+  userId: string,
+  businessId: string | null | undefined
+) {
+  const id = businessId?.trim()
+  if (!id) return null
+
+  const { data: business } = await supabase
+    .from("businesses")
+    .select("*")
+    .eq("id", id)
+    .is("archived_at", null)
+    .maybeSingle()
+  if (!business) return null
+  if (business.owner_id === userId) return business
+
+  const { data: membership } = await supabase
+    .from("business_users")
+    .select("id")
+    .eq("business_id", id)
+    .eq("user_id", userId)
+    .maybeSingle()
+
+  return membership ? business : null
+}
+
 export async function getCurrentBusiness(
   supabase: SupabaseClient,
   userId: string

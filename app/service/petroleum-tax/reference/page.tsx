@@ -6,6 +6,7 @@ import { loadPracticeClientBooksPage } from "@/lib/practice/loadPracticeClientBo
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { resolvePetroleumTaxPageAccess } from "@/lib/service/petroleumTax/petroleumTaxPageAccess"
 import { loadPetroleumReferenceData } from "@/lib/service/petroleumTax/referenceDataLoader"
+import { getUserRole } from "@/lib/userRoles"
 
 export const metadata = {
   title: "Petroleum reference data — Finza",
@@ -32,7 +33,18 @@ export default async function ServicePetroleumTaxReferencePage({ searchParams }:
   }
 
   const snapshot = await loadPetroleumReferenceData(supabase)
-  const screen = <PetroleumReferenceDataScreen snapshot={snapshot} />
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  const role = user ? await getUserRole(supabase, user.id, access.businessId) : null
+  const canManageMappings = role === "owner" || role === "admin"
+  const screen = (
+    <PetroleumReferenceDataScreen
+      snapshot={snapshot}
+      businessId={access.businessId}
+      canManageMappings={canManageMappings}
+    />
+  )
 
   return (
     <PracticeClientBooksFrame context={context}>

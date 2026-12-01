@@ -1,11 +1,11 @@
 "use client"
 
 import { useState, useEffect, memo, useCallback, useMemo } from "react"
-import { useRouter, usePathname } from "next/navigation"
+import { useRouter, usePathname, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { supabase } from "@/lib/supabaseClient"
 import ProtectedLayout from "@/components/ProtectedLayout"
-import { getCurrentBusiness } from "@/lib/business"
+import { getBusinessForUser, getCurrentBusiness } from "@/lib/business"
 import { calculateTaxes, getLegacyTaxAmounts } from "@/lib/taxEngine"
 import SendInvoiceChoiceModal, { SendMethod } from "@/components/invoices/SendInvoiceChoiceModal"
 import InvoicePreviewModal from "@/components/invoices/InvoicePreviewModal"
@@ -283,6 +283,8 @@ const LineItemRow = memo(function LineItemRow({
 function NewInvoicePageContent() {
   const router = useRouter()
   const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const requestedBusinessId = searchParams.get("business_id")?.trim() || null
   const isUnderService = pathname?.startsWith("/service") ?? false
 
   // -- State Management --
@@ -370,7 +372,7 @@ function NewInvoicePageContent() {
 
   useEffect(() => {
     loadData()
-  }, [])
+  }, [requestedBusinessId])
 
   // When job selected, fetch total material cost for display (service workspace only)
   useEffect(() => {
@@ -402,7 +404,10 @@ function NewInvoicePageContent() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) return
 
-      const business = await getCurrentBusiness(supabase, user.id)
+      const requestedBusiness = requestedBusinessId
+        ? await getBusinessForUser(supabase, user.id, requestedBusinessId)
+        : null
+      const business = requestedBusiness ?? (await getCurrentBusiness(supabase, user.id))
       if (!business) return
 
       setBusinessId(business.id)
@@ -1072,17 +1077,17 @@ function NewInvoicePageContent() {
   }, [materials, displaySymbol])
 
   const productMenuOptions = useMemo((): MenuSelectOption[] => {
-    const emptyLabel =
-      businessIndustry === "service" ? "Select Service" : "Select product (optional)..."
     return [
-      { value: "", label: emptyLabel },
-      ...products.map((p) => ({
-        value: p.id,
-        label: `${p.name}${p.price != null ? ` — ${formatMoneyWithSymbol(Number(p.price), displaySymbol)}` : ""}`,
-      })),
+      { value: "", label: "Select product or service" },
       ...petroleumProducts.map((p) => ({
         value: `petroleum:${p.id}`,
-        label: `Petroleum: ${p.code} — ${p.name} (${p.unit})`,
+        label: `Petroleum — ${p.code} — ${p.name} (${p.unit})`,
+      })),
+      ...products.map((p) => ({
+        value: p.id,
+        label: `${businessIndustry === "service" ? "Service" : "Product"} — ${p.name}${
+          p.price != null ? ` — ${formatMoneyWithSymbol(Number(p.price), displaySymbol)}` : ""
+        }`,
       })),
     ]
   }, [products, petroleumProducts, businessIndustry, displaySymbol])

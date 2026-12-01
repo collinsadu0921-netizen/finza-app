@@ -1049,14 +1049,14 @@ function InvoiceEditPageContent() {
   const productMenuOptions = useMemo((): MenuSelectOption[] => {
     const list = Array.isArray(products) ? products : []
     return [
-      { value: "", label: "Select product/service" },
-      ...list.map((product) => ({
-        value: product.id,
-        label: `${product.name} - ${currency}${Number(product.price).toFixed(2)}`,
-      })),
+      { value: "", label: "Select product or service" },
       ...petroleumProducts.map((product) => ({
         value: `petroleum:${product.id}`,
-        label: `Petroleum: ${product.code} — ${product.name} (${product.unit})`,
+        label: `Petroleum — ${product.code} — ${product.name} (${product.unit})`,
+      })),
+      ...list.map((product) => ({
+        value: product.id,
+        label: `Service — ${product.name} - ${currency}${Number(product.price).toFixed(2)}`,
       })),
     ]
   }, [products, petroleumProducts, currency])

@@ -7,6 +7,7 @@ import {
   isLevyRateAuthFailure,
   requireLevyRateApiContext,
 } from "@/lib/service/petroleumTax/levyRateApiAuth"
+import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
 
 /**
  * Business-scoped Levy Rates management.
@@ -29,6 +30,12 @@ export async function GET(request: NextRequest) {
     })
     if (isLevyRateAuthFailure(auth)) return auth.response
     const { admin, businessId: scopedBusinessId } = auth
+    if (!(await isPetroleumTaxModuleEnabled(admin, scopedBusinessId))) {
+      return NextResponse.json(
+        { error: "Petroleum Tax module is not enabled for this business", code: "MODULE_DISABLED" },
+        { status: 403 }
+      )
+    }
     const scope = `business_id.is.null,business_id.eq.${scopedBusinessId}`
 
     const [productsRes, componentsRes, sourcesRes, rulesRes, applicabilityRes, auditRes] =
@@ -121,6 +128,12 @@ export async function POST(request: NextRequest) {
     })
     if (isLevyRateAuthFailure(auth)) return auth.response
     const { userId, admin, businessId: scopedBusinessId } = auth
+    if (!(await isPetroleumTaxModuleEnabled(admin, scopedBusinessId))) {
+      return NextResponse.json(
+        { error: "Petroleum Tax module is not enabled for this business", code: "MODULE_DISABLED" },
+        { status: 403 }
+      )
+    }
 
     const productId = String(body.product_id ?? "").trim()
     const componentId = String(body.component_id ?? "").trim()

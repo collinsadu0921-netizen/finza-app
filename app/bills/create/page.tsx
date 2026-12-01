@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { supabase } from "@/lib/supabaseClient"
-import { getCurrentBusiness } from "@/lib/business"
+import { getBusinessForUser, getCurrentBusiness } from "@/lib/business"
 import { calculateGhanaTaxes, calculateGhanaTaxesFromLineItems, calculateBaseFromTotalIncludingTaxes } from "@/lib/ghanaTaxEngine"
 import { getCurrencySymbol } from "@/lib/currency"
 import { resolveCurrencyDisplay } from "@/lib/currency/resolveCurrencyDisplay"
@@ -64,6 +64,7 @@ type Material = {
 export default function CreateBillPage() {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const requestedBusinessId = searchParams.get("business_id")?.trim() || null
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [businessId, setBusinessId] = useState("")
@@ -156,7 +157,7 @@ export default function CreateBillPage() {
       .then((r) => r.json())
       .then((d) => { if (d.materials) setMaterials(d.materials) })
       .catch(() => {})
-  }, [])
+  }, [requestedBusinessId])
 
   useEffect(() => {
     if (!businessId) return
@@ -311,7 +312,10 @@ export default function CreateBillPage() {
 
       if (!user) return
 
-      const business = await getCurrentBusiness(supabase, user.id)
+      const requestedBusiness = requestedBusinessId
+        ? await getBusinessForUser(supabase, user.id, requestedBusinessId)
+        : null
+      const business = requestedBusiness ?? (await getCurrentBusiness(supabase, user.id))
       if (!business) return
 
       setBusinessId(business.id)

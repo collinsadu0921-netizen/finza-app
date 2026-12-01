@@ -3,6 +3,7 @@ import {
   isLevyRateAuthFailure,
   requireLevyRateApiContext,
 } from "@/lib/service/petroleumTax/levyRateApiAuth"
+import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
 
 /**
  * Approve one business levy rate (rule + applicability).
@@ -20,6 +21,12 @@ export async function POST(request: NextRequest) {
     })
     if (isLevyRateAuthFailure(auth)) return auth.response
     const { userId, admin, businessId: scopedBusinessId } = auth
+    if (!(await isPetroleumTaxModuleEnabled(admin, scopedBusinessId))) {
+      return NextResponse.json(
+        { error: "Petroleum Tax module is not enabled for this business", code: "MODULE_DISABLED" },
+        { status: 403 }
+      )
+    }
 
     const ruleId = body?.rule_id ? String(body.rule_id) : ""
     const applicabilityId = body?.applicability_id ? String(body.applicability_id) : ""

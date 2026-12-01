@@ -1,6 +1,7 @@
 import Link from "next/link"
 import PageHeader from "@/components/ui/PageHeader"
 import type { PetroleumReferenceDataSnapshot } from "@/lib/service/petroleumTax/referenceDataLoader"
+import PetroleumProductMappingsPanel from "@/components/service/petroleumTax/PetroleumProductMappingsPanel"
 
 /**
  * Petroleum reference data screen (Stage 02) — read-only.
@@ -22,6 +23,8 @@ const CLASSIFICATION_LABELS: Record<string, string> = {
 
 type Props = {
   snapshot: PetroleumReferenceDataSnapshot
+  businessId: string
+  canManageMappings: boolean
 }
 
 function EmptyState({ message }: { message: string }) {
@@ -36,7 +39,11 @@ function formatDate(value: string | null): string {
   return value ?? "—"
 }
 
-export default function PetroleumReferenceDataScreen({ snapshot }: Props) {
+export default function PetroleumReferenceDataScreen({
+  snapshot,
+  businessId,
+  canManageMappings,
+}: Props) {
   const { products, components, pricingWindows, sources } = snapshot
   const sourcesById = new Map(sources.map((s) => [s.id, s]))
   const productsById = new Map(products.map((p) => [p.id, p]))
@@ -58,10 +65,23 @@ export default function PetroleumReferenceDataScreen({ snapshot }: Props) {
         />
 
         <p className="mb-6 text-sm text-gray-500 dark:text-gray-400">
-          Read-only. Reference data is maintained by Finza platform administrators from
-          verified official sources and is shared across businesses. Recording a source or
-          catalogue entry does not by itself approve any tax rule.
+          The official catalogue is maintained by Finza platform administrators and is shared across
+          businesses. Your company can map those products to its own product codes below. Catalogue
+          entries do not by themselves approve any tax rule.
         </p>
+
+        <PetroleumProductMappingsPanel
+          businessId={businessId}
+          canManage={canManageMappings}
+          products={products
+            .filter((product) => product.is_active)
+            .map((product) => ({
+              id: product.id,
+              code: product.code,
+              name: product.name,
+              unit: product.unit,
+            }))}
+        />
 
         {/* Products */}
         <section className="mb-6 rounded-xl border border-gray-200 bg-white p-6 shadow dark:border-gray-700 dark:bg-gray-800">

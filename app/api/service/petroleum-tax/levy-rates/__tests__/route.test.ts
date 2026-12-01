@@ -15,6 +15,10 @@ jest.mock("@/lib/service/petroleumTax/levyRateApiAuth", () => ({
   isLevyRateAuthFailure: (value: Record<string, unknown>) => "response" in value,
 }))
 
+jest.mock("@/lib/service/petroleumTax/moduleAvailability", () => ({
+  isPetroleumTaxModuleEnabled: jest.fn(async () => true),
+}))
+
 import { requireLevyRateApiContext } from "@/lib/service/petroleumTax/levyRateApiAuth"
 
 const OWNER = "user-owner-1111-1111-111111111111"
