@@ -195,4 +195,61 @@ describe("Sidebar shell deduplication", () => {
 
     expect(resolveIsAccountantFirmUser).toHaveBeenCalledTimes(1)
   })
+
+  it("shows Petroleum Tax when the enabled probe succeeds for the active business", async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ enabled: true }),
+    })
+    ;(global as any).fetch = fetchMock
+
+    renderSidebarWithContext(root, {
+      id: "biz-ctx",
+      owner_id: "user-1",
+      industry: "service",
+    })
+
+    await flushEffects()
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "/api/service/petroleum-tax/availability?business_id=biz-ctx"
+      ),
+      expect.objectContaining({ cache: "no-store" })
+    )
+
+    const taxSection = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Tax & compliance")
+    )
+    act(() => {
+      taxSection?.click()
+    })
+
+    expect(container.textContent).toContain("Petroleum Tax")
+  })
+
+  it("keeps Petroleum Tax hidden when the module probe is disabled", async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ enabled: false }),
+    })
+    ;(global as any).fetch = fetchMock
+
+    renderSidebarWithContext(root, {
+      id: "biz-ctx",
+      owner_id: "user-1",
+      industry: "service",
+    })
+
+    await flushEffects()
+
+    const taxSection = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes("Tax & compliance")
+    )
+    act(() => {
+      taxSection?.click()
+    })
+
+    expect(container.textContent).not.toContain("Petroleum Tax")
+  })
 })

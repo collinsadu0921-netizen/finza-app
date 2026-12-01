@@ -64,7 +64,24 @@ export default function Sidebar() {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const urlBusinessId = searchParams.get("business_id")?.trim() ?? null
+  const searchBusinessId = searchParams.get("business_id")?.trim() ?? null
+  const [urlBusinessId, setUrlBusinessId] = useState<string | null>(searchBusinessId)
+  useEffect(() => {
+    const sync = () => {
+      const live =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("business_id")?.trim() ?? null
+          : null
+      setUrlBusinessId(live ?? searchBusinessId ?? getSelectedBusinessId())
+    }
+    sync()
+    window.addEventListener("popstate", sync)
+    window.addEventListener("finza:business-changed", sync)
+    return () => {
+      window.removeEventListener("popstate", sync)
+      window.removeEventListener("finza:business-changed", sync)
+    }
+  }, [pathname, searchBusinessId])
   const [mobileOpen, setMobileOpen] = useState(false)
   const { collapsed: desktopCollapsed, toggleCollapsed, enabled: sidebarLayoutEnabled } =
     useSidebarLayout()
@@ -462,7 +479,9 @@ export default function Sidebar() {
   const effectiveIndustry = businessIndustry ?? (pathname?.startsWith("/service/") && urlBusinessId ? "service" : null)
 
   const effectiveServiceBusinessId =
-    effectiveIndustry === "service" ? urlBusinessId ?? serviceBusinessId ?? null : null
+    effectiveIndustry === "service"
+      ? urlBusinessId ?? serviceBusinessId ?? ctxBusiness?.id ?? getSelectedBusinessId() ?? null
+      : null
 
   // Petroleum Tax module availability (tenant-scoped, fail closed → item hidden).
   // Drives nav visibility only — the page and API re-check availability server-side.
@@ -470,7 +489,7 @@ export default function Sidebar() {
     let cancelled = false
     const targetBusinessId =
       effectiveIndustry === "service" && !isAccountantFirmUser
-        ? urlBusinessId ?? serviceBusinessId ?? ctxBusiness?.id ?? null
+        ? urlBusinessId ?? serviceBusinessId ?? ctxBusiness?.id ?? getSelectedBusinessId() ?? null
         : null
     if (!targetBusinessId) {
       setPetroleumTaxEnabled(false)
@@ -778,6 +797,7 @@ export default function Sidebar() {
     effectiveIndustry,
     sidebarBusinessId,
     effectiveServiceBusinessId,
+    petroleumTaxEnabled,
   ])
 
   // Keep the section that contains the current route expanded so the active item is visible.
