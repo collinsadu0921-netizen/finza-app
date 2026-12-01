@@ -23,8 +23,7 @@ type Props = {
  *
  * Every module user sees approved rates/history for their business plus the
  * platform baseline. The business owner, administrators and accountants can
- * propose/submit rates; the owner or an accountant can approve/reject, always
- * subject to maker/checker separation.
+ * save drafts and activate their own rate changes with a recorded reason.
  */
 export default async function ServicePetroleumTaxLevyRatesPage({ searchParams }: Props) {
   const { context, businessId } = await loadPracticeClientBooksPage(searchParams)
@@ -43,7 +42,6 @@ export default async function ServicePetroleumTaxLevyRatesPage({ searchParams }:
   const userId = userResult.data.user?.id ?? null
   const role = userId ? await getUserRole(supabase, userId, scopedBusinessId) : null
   const canManage = ["owner", "admin", "accountant"].includes(role ?? "")
-  const canApprove = ["owner", "accountant"].includes(role ?? "")
 
   const screen = (
     <div className="min-h-screen bg-gradient-to-br from-gray-50 via-white to-gray-50 dark:from-gray-900 dark:via-gray-800 dark:to-gray-900">
@@ -63,15 +61,14 @@ export default async function ServicePetroleumTaxLevyRatesPage({ searchParams }:
 
         <p className="mb-6 text-sm text-gray-500 dark:text-gray-400">
           Rates are maintained for this business only. The business owner, administrators and
-          accountants can propose changes; the owner or an accountant must approve them, and no one
-          can approve their own proposal. Approved rates apply to this business's Supplier Bills and
-          Customer Invoices by transaction date; previous versions remain for historical documents.
+          accountants can save drafts or activate a rate with a recorded reason. Activation records
+          the previous and new rate; historical versions remain for historical documents. Approved
+          rates apply to this business's Supplier Bills and Customer Invoices by transaction date.
         </p>
 
         <PetroleumLevyRatesManager
           businessId={scopedBusinessId}
           canManage={canManage}
-          canApprove={canApprove}
           initialCatalogue={catalogue}
         />
       </div>

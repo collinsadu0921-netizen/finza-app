@@ -42,7 +42,8 @@ function chain(table: string, tables: Record<string, any[]>) {
       rows = rows.filter((row) => row[column] === value)
       return builder
     },
-    order: async () => result(),
+    order: () => builder,
+    limit: () => builder,
     maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
     then: (resolve: any, reject: any) => Promise.resolve(result()).then(resolve, reject),
   }

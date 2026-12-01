@@ -52,6 +52,19 @@ export type LevyRateRow = {
   approved_at: string | null
 }
 
+export type LevyRateAuditRow = {
+  id: string
+  product_id: string
+  component_id: string
+  previous_rate: string | null
+  new_rate: string
+  effective_start_date: string
+  effective_end_date: string
+  reason: string
+  performed_by_email: string | null
+  performed_at: string
+}
+
 export type LevyRatesCatalogue = {
   products: Array<{ id: string; code: string; name: string; unit: string }>
   components: Array<{ id: string; code: string; name: string; classification: string }>
@@ -62,6 +75,7 @@ export type LevyRatesCatalogue = {
     version_label: string | null
   }>
   rates: LevyRateRow[]
+  audit: LevyRateAuditRow[]
 }
 
 type AnyRow = Record<string, any>
@@ -218,5 +232,6 @@ export function buildLevyRatesCatalogue(input: {
       version_label: s.version_label ?? null,
     })),
     rates,
+    audit: [],
   }
 }

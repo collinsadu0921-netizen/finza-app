@@ -31,7 +31,8 @@ export async function GET(request: NextRequest) {
     const { admin, businessId: scopedBusinessId } = auth
     const scope = `business_id.is.null,business_id.eq.${scopedBusinessId}`
 
-    const [productsRes, componentsRes, sourcesRes, rulesRes, applicabilityRes] = await Promise.all([
+    const [productsRes, componentsRes, sourcesRes, rulesRes, applicabilityRes, auditRes] =
+      await Promise.all([
       admin
         .from("petroleum_products")
         .select("id, code, name, unit, is_active")
@@ -69,6 +70,16 @@ export async function GET(request: NextRequest) {
         )
         .or(scope)
         .order("effective_start_date", { ascending: false }),
+      admin
+        .from("petroleum_levy_rate_audit")
+        .select(
+          `id, product_id, component_id, previous_rate, new_rate,
+           effective_start_date, effective_end_date, reason,
+           performed_by_email, performed_at`
+        )
+        .eq("business_id", scopedBusinessId)
+        .order("performed_at", { ascending: false })
+        .limit(50),
     ])
 
     const failure =
@@ -76,7 +87,8 @@ export async function GET(request: NextRequest) {
       componentsRes.error ??
       sourcesRes.error ??
       rulesRes.error ??
-      applicabilityRes.error
+      applicabilityRes.error ??
+      auditRes.error
     if (failure) throw failure
 
     return NextResponse.json({
@@ -89,6 +101,7 @@ export async function GET(request: NextRequest) {
         rules: (rulesRes.data ?? []) as any[],
         applicability: (applicabilityRes.data ?? []) as any[],
       }),
+      audit: auditRes.data ?? [],
     })
   } catch (err: any) {
     console.error("GET /api/service/petroleum-tax/levy-rates error:", err)
