@@ -106,6 +106,29 @@ export async function POST(request: NextRequest) {
 
     const business_id = business.id
 
+    // Tenant isolation: the selected customer must belong to the invoice business.
+    const scopedCustomerId =
+      customer_id != null ? String(customer_id).trim() : ""
+    if (scopedCustomerId) {
+      const { data: scopedCustomer, error: customerScopeError } = await supabase
+        .from("customers")
+        .select("id")
+        .eq("id", scopedCustomerId)
+        .eq("business_id", business_id)
+        .is("deleted_at", null)
+        .maybeSingle()
+
+      if (customerScopeError || !scopedCustomer) {
+        return NextResponse.json(
+          {
+            error: "The selected customer does not belong to this business.",
+            code: "CUSTOMER_TENANT_MISMATCH",
+          },
+          { status: 400 }
+        )
+      }
+    }
+
     const materialValidationEarly = await validateInvoiceLineMaterials(
       supabase,
       business_id,

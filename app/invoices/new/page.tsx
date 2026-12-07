@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useMemo } from "react"
+import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import { useRouter, usePathname, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { supabase } from "@/lib/supabaseClient"
@@ -146,6 +146,7 @@ function NewInvoicePageContent() {
     useState<MaterialsPickerUiState>("idle")
   const [materialsPickerMessage, setMaterialsPickerMessage] = useState<string>("")
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("")
+  const [customersBusinessId, setCustomersBusinessId] = useState<string>("")
   const [issueDate, setIssueDate] = useState<string>(new Date().toISOString().split("T")[0])
   const [dueDate, setDueDate] = useState<string>("")
   const [notes, setNotes] = useState<string>("")
@@ -157,6 +158,15 @@ function NewInvoicePageContent() {
     "/service/invoices",
     businessId || requestedBusinessId
   )
+  const previousBusinessIdRef = useRef<string>("")
+
+  useEffect(() => {
+    const previous = previousBusinessIdRef.current
+    if (previous && previous !== businessId) {
+      setSelectedCustomerId("")
+    }
+    previousBusinessIdRef.current = businessId
+  }, [businessId])
   const [petroleumProducts, setPetroleumProducts] = useState<
     Array<{ id: string; code: string; name: string; unit: string }>
   >([])
@@ -301,6 +311,12 @@ function NewInvoicePageContent() {
         .order("name", { ascending: true })
 
       setCustomers(customersData || [])
+      setCustomersBusinessId(business.id)
+      setSelectedCustomerId((prev) =>
+        prev && (customersData || []).some((customer: any) => customer.id === prev)
+          ? prev
+          : ""
+      )
 
       // Load items: service_catalog for service industry, else products_services (no retail products)
       if (industry === "service") {
@@ -801,6 +817,14 @@ function NewInvoicePageContent() {
   const validateForm = () => {
     if (!businessId) { setError("Business not found."); return false }
     if (!selectedCustomerId) { setError("Please select a customer"); return false }
+    if (customersBusinessId !== businessId) {
+      setError("The business selection changed while loading customers. Please refresh and select the customer again.")
+      return false
+    }
+    if (!customers.some((customer) => customer.id === selectedCustomerId)) {
+      setError("The selected customer does not belong to this business. Please select a customer again.")
+      return false
+    }
     if (items.length === 0) { setError("Please add at least one item"); return false }
     if (businessIndustry === "service") {
       for (const item of items) {

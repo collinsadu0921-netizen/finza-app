@@ -550,6 +550,30 @@ export async function PUT(
 
     const businessId = existingInvoice.business_id
 
+    // Tenant isolation: a draft cannot be reassigned to a customer outside
+    // the invoice business.
+    const requestedCustomerId =
+      customer_id != null ? String(customer_id).trim() : ""
+    if (requestedCustomerId) {
+      const { data: scopedCustomer, error: customerScopeError } = await supabase
+        .from("customers")
+        .select("id")
+        .eq("id", requestedCustomerId)
+        .eq("business_id", businessId)
+        .is("deleted_at", null)
+        .maybeSingle()
+
+      if (customerScopeError || !scopedCustomer) {
+        return NextResponse.json(
+          {
+            error: "The selected customer does not belong to this business.",
+            code: "CUSTOMER_TENANT_MISMATCH",
+          },
+          { status: 400 }
+        )
+      }
+    }
+
     // If updating items, recalculate taxes
     let updateData: any = {
       updated_at: new Date().toISOString(),
