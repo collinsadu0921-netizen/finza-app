@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
-import { getCurrentBusiness } from "@/lib/business"
+import { resolveBusinessScopeForUser } from "@/lib/business"
 import { getTaxEngineCode, deriveLegacyTaxColumnsFromTaxLines, getCanonicalTaxResultFromLineItems } from "@/lib/taxEngine/helpers"
 import { toTaxLinesJsonb } from "@/lib/taxEngine/serialize"
 import { createAuditLog } from "@/lib/auditLog"
@@ -49,23 +49,33 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
     }
 
-    const business = await getCurrentBusiness(supabase, user.id)
-    if (!business) {
-      return NextResponse.json(
-        { error: "Business not found. Please ensure you have a business set up." },
-        { status: 404 }
-      )
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid request body" }, { status: 400 })
     }
+
+    const requestedBusinessId = request.nextUrl.searchParams.get("business_id")
+    const bodyBusinessId =
+      typeof body.business_id === "string" ? body.business_id.trim() : ""
+    const scope = await resolveBusinessScopeForUser(
+      supabase,
+      user.id,
+      requestedBusinessId || bodyBusinessId || null
+    )
+    if (!scope.ok) {
+      return NextResponse.json({ error: scope.error }, { status: scope.status })
+    }
+
+    const business_id = scope.businessId
 
     const writeDenied = await enforceServiceIndustryFinancialWrite(
       supabase,
       user.id,
-      business.id,
+      business_id,
       "starter"
     )
     if (writeDenied) return writeDenied
 
-    const body = await request.json()
     const {
       customer_id,
       invoice_number,
@@ -103,8 +113,6 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       )
     }
-
-    const business_id = business.id
 
     // Tenant isolation: the selected customer must belong to the invoice business.
     const scopedCustomerId =
