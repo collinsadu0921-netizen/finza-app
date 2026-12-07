@@ -146,6 +146,13 @@ export interface FinancialDocumentProps {
   currency_code?: string
   // Optional: provide tax_lines directly (preferred) or let component calculate
   tax_lines?: TaxLine[]
+  /**
+   * True when the document has an authoritative stored tax result, even when
+   * it contains zero tax lines (for example a wholly VAT-exempt petroleum
+   * invoice). Prevents the document renderer from recalculating taxes from the
+   * total and inventing VAT/NHIL/GETFund that were never charged or posted.
+   */
+  tax_lines_authoritative?: boolean
   // Optional: business country for tax calculation if tax_lines not provided
   business_country?: string | null
   // FX fields: present when document is issued in a foreign currency
@@ -296,7 +303,10 @@ export function generateFinancialDocumentHTML(props: FinancialDocumentProps): st
   let baseAmount = subtotal
   let calculatedTotalTax = totalTax
 
-  const hasStoredTaxLines = !!(props.tax_lines && props.tax_lines.length > 0)
+  const hasStoredTaxLines = !!(
+    props.tax_lines_authoritative ||
+    (props.tax_lines && props.tax_lines.length > 0)
+  )
 
   if (total > 0) {
     if (hasStoredTaxLines) {
