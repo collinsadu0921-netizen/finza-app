@@ -5,9 +5,11 @@ import { useRouter, useParams, usePathname, useSearchParams } from "next/navigat
 import Link from "next/link"
 import { supabase } from "@/lib/supabaseClient"
 import ProtectedLayout from "@/components/ProtectedLayout"
-import { NativeSelect } from "@/components/ui/NativeSelect"
 import { MenuSelect, type MenuSelectOption } from "@/components/ui/MenuSelect"
+import { StatusBadge } from "@/components/ui/StatusBadge"
 import PetroleumInvoiceLine from "@/components/invoices/PetroleumInvoiceLine"
+import { InvoiceLineItemRow } from "@/components/invoices/InvoiceLineItemRow"
+import { formatMoney } from "@/lib/money"
 import { splitInvoiceLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 
 const FragmentWrapper = ({ children }: { children: React.ReactNode }) => <>{children}</>
@@ -31,6 +33,9 @@ import {
 type Customer = {
   id: string
   name: string
+  email?: string | null
+  phone?: string | null
+  address?: string | null
 }
 
 type MaterialInventorySource = "direct_sale" | "job_usage"
@@ -51,6 +56,8 @@ type InvoiceItem = {
   discount_value: number
   /** Persisted/legacy amount stored on invoice_items. Derived from discount_type/value in the UI. */
   discount_amount?: number
+  _rawQty?: string
+  _rawPrice?: string
   _rawDiscount?: string
   petroleum_product_id?: string | null
   petroleum_product_code?: string | null
@@ -368,7 +375,7 @@ function InvoiceEditPageContent() {
       // Load customers
       const { data: customersData } = await supabase
         .from("customers")
-        .select("id, name")
+        .select("id, name, email, phone, address")
         .eq("business_id", tenantBusinessId)
         .is("deleted_at", null)
         .order("name", { ascending: true })
@@ -541,16 +548,27 @@ function InvoiceEditPageContent() {
   }
 
   const updateItem = (id: string, field: keyof InvoiceItem, value: any) => {
-    setItems(
-      items.map((item) => {
+    setItems((prev) =>
+      prev.map((item) => {
         if (item.id === id) {
           // Handle numeric fields as numbers, ensuring proper conversion
           const updated = { ...item }
+          if (field === "_rawQty") {
+            updated._rawQty = value
+            return updated
+          }
+          if (field === "_rawPrice") {
+            updated._rawPrice = value
+            return updated
+          }
           if (field === "_rawDiscount") {
             updated._rawDiscount = value
             return updated
           }
           if (field === "quantity" || field === "price" || field === "discount_value") {
+            // Keep the raw string so the input can show "500." without losing the dot.
+            if (field === "quantity") updated._rawQty = String(value)
+            if (field === "price") updated._rawPrice = String(value)
             if (field === "discount_value") updated._rawDiscount = String(value)
             const numValue = value === "" || value === null || value === undefined ? 0 : Number(value)
             let parsed = isNaN(numValue) ? 0 : numValue
@@ -576,6 +594,19 @@ function InvoiceEditPageContent() {
           return updated
         }
         return item
+      })
+    )
+  }
+
+  const commitItem = (id: string, field: "quantity" | "price" | "discount_value") => {
+    setItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item
+        const updated = { ...item }
+        if (field === "quantity") updated._rawQty = undefined
+        if (field === "price") updated._rawPrice = undefined
+        if (field === "discount_value") updated._rawDiscount = undefined
+        return updated
       })
     )
   }
@@ -905,9 +936,13 @@ function InvoiceEditPageContent() {
       true // tax-inclusive pricing
     )
     
-    baseSubtotal = (taxCalculationResult.subtotal_excl_tax || 0) + exemptPetroleumSubtotal
-    total = (taxCalculationResult.total_incl_tax || subtotal) + exemptPetroleumSubtotal
-    tax = taxCalculationResult.tax_total || 0
+    // `taxableLineItems` excludes VAT-exempt petroleum lines, so the engine
+    // totals only cover the taxable portion. Add the exempt petroleum value
+    // exactly once; never fall back to the full subtotal here or exempt lines
+    // are counted twice.
+    baseSubtotal = taxCalculationResult.subtotal_excl_tax + exemptPetroleumSubtotal
+    total = taxCalculationResult.total_incl_tax + exemptPetroleumSubtotal
+    tax = taxCalculationResult.tax_total
     legacyTaxAmounts = getLegacyTaxAmounts(taxCalculationResult)
   }
 
@@ -1045,6 +1080,16 @@ function InvoiceEditPageContent() {
   }
 
   const currency = resolveCurrencyDisplay({ currency_symbol: currencySymbol, currency_code: currencyCode ?? undefined })
+  const countryCode = businessCountry ? normalizeCountry(businessCountry) : null
+  const isGhana = countryCode === "GH"
+
+  const customerMenuOptions = useMemo(
+    (): MenuSelectOption[] => [
+      { value: "", label: "Select a customer..." },
+      ...customers.map((customer) => ({ value: customer.id, label: customer.name })),
+    ],
+    [customers]
+  )
 
   const productMenuOptions = useMemo((): MenuSelectOption[] => {
     const list = Array.isArray(products) ? products : []
@@ -1116,672 +1161,469 @@ function InvoiceEditPageContent() {
 
   return (
     <Wrapper>
-      <div className="p-6 max-w-5xl mx-auto">
-        <div className="mb-8">
-          <button
-            onClick={() => router.back()}
-            className="text-gray-600 hover:text-gray-900 mb-4 flex items-center gap-2 transition-colors"
-          >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-            </svg>
-            Back
-          </button>
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-12 h-12 bg-gradient-to-br from-blue-500 to-blue-600 rounded-lg flex items-center justify-center shadow-lg">
-              <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+      <div className="min-h-screen bg-gray-50/50 dark:bg-gray-950 pb-20 font-sans">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+
+          {/* Header / Nav */}
+          <div className="flex items-center justify-between mb-8">
+            <button
+              type="button"
+              onClick={() => router.back()}
+              className="group flex items-center gap-2 text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors"
+            >
+              <svg className="w-4 h-4 transition-transform group-hover:-translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
               </svg>
-            </div>
-            <div>
-              <h1 className="text-3xl font-bold text-gray-900">Edit Invoice</h1>
-              <p className="text-gray-600 mt-1">
-                {invoice?.status === "draft" 
-                  ? "Edit draft invoice" 
-                  : `Edit invoice ${invoiceNumber || "(no number assigned)"}`}
-              </p>
+              Back to Invoices
+            </button>
+            <div className="flex items-center gap-2">
+              <StatusBadge status={invoice?.status ?? "draft"} className="opacity-75" />
+              <span className="text-xs text-slate-400 font-mono">{invoiceNumber || "DRAFT INVOICE"}</span>
             </div>
           </div>
-        </div>
 
-        {error && (
-          <div className="bg-red-50 border-l-4 border-red-400 text-red-700 px-4 py-3 rounded mb-6 shadow-sm">
-            <div className="flex items-center">
-              <svg className="w-5 h-5 mr-2" fill="currentColor" viewBox="0 0 20 20">
-                <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+          {/* Error Banner */}
+          {error && (
+            <div className="mb-6 rounded-md bg-red-50 border border-red-200 p-4 flex items-start gap-3">
+              <svg className="w-5 h-5 text-red-500 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
-              {error}
-            </div>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-6">
-          <div className="bg-white border border-gray-200 rounded-xl p-6 shadow-sm space-y-4">
-            <div className="flex items-center gap-2 mb-4">
-              <div className="w-1 h-6 bg-gradient-to-b from-blue-500 to-blue-600 rounded-full"></div>
-              <h2 className="text-xl font-semibold text-gray-900">Invoice Details</h2>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="block text-sm font-semibold text-gray-700">
-                    Customer *
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowCustomerModal(true)}
-                    className="text-xs text-slate-500 hover:text-slate-800 font-medium flex items-center gap-1 transition-colors"
-                  >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                    </svg>
-                    Add New Customer
-                  </button>
-                </div>
-                <NativeSelect
-                  value={selectedCustomerId}
-                  onChange={(e) => setSelectedCustomerId(e.target.value)}
-                  required
-                  size="lg"
-                >
-                  <option value="">Select a customer</option>
-                  {customers.map((customer) => (
-                    <option key={customer.id} value={customer.id}>
-                      {customer.name}
-                    </option>
-                  ))}
-                </NativeSelect>
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Invoice Number
-                </label>
-                {invoice?.source_type === "order" ? (
+              <div className="text-sm text-red-800">
+                {error.includes("Business currency is required") || error.includes("Currency symbol not available") ? (
                   <>
-                    <input
-                      type="text"
-                      value={invoiceNumber}
-                      readOnly
-                      disabled
-                      className="w-full border border-gray-200 bg-gray-50 rounded-lg px-4 py-3 text-gray-700 cursor-not-allowed"
-                    />
-                    <p className="text-xs text-gray-500 mt-1">
-                      Invoice number is system-generated and cannot be changed for invoices created from orders
-                      {invoice.orders?.order_number && (
-                        <span className="block mt-1">
-                          Created from Order: {invoice.orders.order_number}
-                        </span>
-                      )}
-                    </p>
-                  </>
-                ) : invoice?.status === "draft" ? (
-                  <>
-                    <div className="w-full border border-gray-200 bg-gray-50 rounded-lg px-4 py-3 text-gray-500 italic">
-                      Not issued yet
-                    </div>
-                    <p className="text-xs text-gray-500 mt-1">
-                      Invoice number will be automatically assigned when the invoice is sent.
-                    </p>
-                  </>
-                ) : invoiceNumber ? (
-                  <>
-                    <input
-                      type="text"
-                      value={invoiceNumber}
-                      readOnly
-                      disabled
-                      className="w-full border border-gray-200 bg-gray-50 rounded-lg px-4 py-3 text-gray-700 cursor-not-allowed"
-                    />
-                    <p className="text-xs text-gray-500 mt-1">
-                      Invoice numbers cannot be changed after issuance.
-                    </p>
+                    Business currency is not set.{" "}
+                    <Link href="/settings/business-profile" className="underline font-semibold hover:text-red-900">
+                      Set it here →
+                    </Link>
                   </>
                 ) : (
-                  <>
-                    <div className="w-full border border-gray-200 bg-gray-50 rounded-lg px-4 py-3 text-gray-500 italic">
-                      Not assigned
-                    </div>
-                  </>
+                  error
                 )}
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Issue Date *
-                </label>
-                <input
-                  type="date"
-                  value={issueDate}
-                  onChange={(e) => setIssueDate(e.target.value)}
-                  required
-                  className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">
-                  Due Date
-                </label>
-                <input
-                  type="date"
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Payment Terms
-              </label>
-              <input
-                type="text"
-                value={paymentTerms}
-                onChange={(e) => setPaymentTerms(e.target.value)}
-                placeholder="e.g., Net 30 days"
-                className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Notes
-              </label>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                rows={3}
-                placeholder="Additional notes or terms..."
-                className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-semibold text-gray-700 mb-2">
-                Footer Message
-              </label>
-              <textarea
-                value={footerMessage}
-                onChange={(e) => setFooterMessage(e.target.value)}
-                rows={2}
-                placeholder="Message to display at the bottom of the invoice..."
-                className="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-shadow"
-              />
-            </div>
-
-          </div>
-
-          {/* Items Section */}
-          <div className="bg-white border border-gray-200 rounded-xl p-6 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <div className="w-1 h-6 bg-gradient-to-b from-blue-500 to-blue-600 rounded-full"></div>
-                <h2 className="text-xl font-semibold text-gray-900">Items</h2>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={addItem}
-                  className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 font-medium transition-colors flex items-center gap-2"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                  </svg>
-                  Add Item
-                </button>
-                {isUnderService && (
-                  <button
-                    type="button"
-                    onClick={addMaterialLine}
-                    disabled={materialsPickerButtonDisabled(materialsPickerState)}
-                    className="bg-white text-blue-700 border border-blue-200 px-4 py-2 rounded-lg hover:bg-blue-50 font-medium transition-colors flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                    </svg>
-                    {materialsPickerButtonLabel(materialsPickerState)}
-                  </button>
-                )}
-              </div>
-            </div>
-            {isUnderService &&
-              materialsPickerState !== "idle" &&
-              materialsPickerState !== "ready" &&
-              materialsPickerMessage && (
-                <div
-                  className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
-                  role="status"
-                  data-testid="invoice-materials-picker-status"
-                >
-                  <p>{materialsPickerMessage}</p>
-                  <div className="mt-1.5 flex flex-wrap gap-3">
-                    {(materialsPickerState === "empty" ||
-                      materialsPickerState === "tier-blocked") &&
-                      businessId && (
-                        <Link
-                          href={serviceMaterialsSetupHref(businessId)}
-                          className="font-medium text-blue-700 underline underline-offset-2"
-                        >
-                          Open Materials
-                        </Link>
-                      )}
-                    {(materialsPickerState === "error" ||
-                      materialsPickerState === "auth" ||
-                      materialsPickerState === "business-missing") && (
-                      <button
-                        type="button"
-                        className="font-medium text-blue-700 underline underline-offset-2"
-                        onClick={() => {
-                          if (businessId) void loadBillableMaterials(businessId)
-                        }}
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-            {items.length === 0 ? (
-              <div className="text-center py-8 text-gray-500">
-                <p>No items added yet. Click "Add Item" to get started.</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {items.map((item, index) => (
-                  <div key={item.id} className="border border-gray-200 rounded-lg p-4 space-y-3">
-                    <div className="grid grid-cols-12 gap-3">
-                      <div className="col-span-12 md:col-span-5">
-                        <label className="block text-xs font-medium text-gray-600 mb-1">
-                          {item._lineKind === "material" || item.material_id ? "Material" : "Product/Service"}
-                        </label>
-                        {isUnderService && (item._lineKind === "material" || item.material_id) ? (
-                          <MenuSelect
-                            value={item.material_id || ""}
-                            onValueChange={(v) => handleMaterialSelect(item.id, v || null)}
-                            options={materialMenuOptions}
-                            placeholder="Select material…"
-                            size="sm"
-                          />
-                        ) : (
-                          <MenuSelect
-                            value={
-                              item.petroleum_product_id
-                                ? `petroleum:${item.petroleum_product_id}`
-                                : item.product_id || ""
-                            }
-                            onValueChange={(v) => {
-                              if (v) {
-                                selectProduct(item.id, v)
-                              } else {
-                                setItems(
-                                  items.map((it) => {
-                                    if (it.id === item.id) {
-                                      return {
-                                        ...it,
-                                        product_id: null,
-                                        petroleum_product_id: null,
-                                        description: "",
-                                      }
-                                    }
-                                    return it
-                                  })
-                                )
-                              }
-                            }}
-                            options={productMenuOptions}
-                            placeholder="Select product/service"
-                            size="sm"
-                          />
-                        )}
-                        <input
-                          type="text"
-                          value={item.description || ""}
-                          onChange={(e) => updateItem(item.id, "description", e.target.value)}
-                          required
-                          placeholder="Service/product name or description"
-                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm mt-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                        />
-                        {item.material_id && item.material_inventory_source === "direct_sale" && (
-                          <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 text-slate-600 mt-1.5">
-                            Direct from stock
-                          </span>
-                        )}
-                        {item.material_id && item.material_inventory_source === "job_usage" && (
-                          <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-violet-50 text-violet-700 mt-1.5">
-                            Already used on job
-                          </span>
-                        )}
-                      </div>
-                      <div className="col-span-4 md:col-span-1">
-                        <label className="block text-xs font-medium text-gray-600 mb-1">
-                          Qty *
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          value={item.quantity != null ? Number(item.quantity) : ""}
-                          onChange={(e) => {
-                            const val = e.target.value
-                            updateItem(item.id, "quantity", val === "" ? 0 : Number(val))
-                          }}
-                          onBlur={(e) => {
-                            // Ensure valid number on blur
-                            const val = e.target.value
-                            if (val === "" || isNaN(Number(val)) || Number(val) < 0) {
-                              updateItem(item.id, "quantity", 1)
-                            }
-                          }}
-                          required
-                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                        />
-                      </div>
-                      <div className="col-span-4 md:col-span-1">
-                        <label className="block text-xs font-medium text-gray-600 mb-1">
-                          Price *
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={item.price != null ? item.price : ""}
-                          onChange={(e) => {
-                            const val = e.target.value
-                            updateItem(item.id, "price", val === "" ? 0 : val)
-                          }}
-                          onBlur={(e) => {
-                            // Ensure valid number on blur
-                            const val = e.target.value
-                            if (val === "" || isNaN(Number(val)) || Number(val) < 0) {
-                              updateItem(item.id, "price", 0)
-                            }
-                          }}
-                          required
-                          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                        />
-                      </div>
-                      <div className="col-span-4 md:col-span-2">
-                        <label className="block text-xs font-medium text-gray-600 mb-1">
-                          Discount
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <NativeSelect
-                            value={item.discount_type}
-                            onChange={(e) => updateItem(item.id, "discount_type", e.target.value as any)}
-                            size="sm"
-                            wrapperClassName="w-20 shrink-0"
-                          >
-                            <option value="amount">Amt</option>
-                            <option value="percent">%</option>
-                          </NativeSelect>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={item._rawDiscount ?? (item.discount_value === 0 ? "" : String(item.discount_value))}
-                            onChange={(e) => updateItem(item.id, "discount_value", e.target.value)}
-                            onBlur={() => updateItem(item.id, "_rawDiscount", undefined)}
-                            placeholder={item.discount_type === "percent" ? "0" : "0.00"}
-                            className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm text-right tabular-nums focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                          />
-                        </div>
-                      </div>
-                      <div className="col-span-4 md:col-span-1">
-                        <label className="block text-xs font-medium text-gray-600 mb-1">
-                          Total
-                        </label>
-                        <input
-                          type="text"
-                          value={`${currency}${item.total.toFixed(2)}`}
-                          readOnly
-                          className="w-full border border-gray-200 bg-gray-50 rounded-lg px-3 py-2 text-sm"
-                        />
-                      </div>
-                    </div>
-                    <div className="flex justify-end">
-                      <button
-                        type="button"
-                        onClick={() => removeItem(item.id)}
-                        className="text-red-600 hover:text-red-800 text-sm font-medium flex items-center gap-1"
-                      >
-                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                        </svg>
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Summary Section */}
-          <div className="bg-white border border-gray-200 rounded-xl p-6 shadow-sm">
-            <div className="flex items-center gap-2 mb-4">
-              <div className="w-1 h-6 bg-gradient-to-b from-blue-500 to-blue-600 rounded-full"></div>
-              <h2 className="text-xl font-semibold text-gray-900">Summary</h2>
-            </div>
-            <div className="space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-gray-100">
-                <div>
-                  <span className="text-sm font-medium text-gray-900">Add Ghana taxes</span>
-                  <p className="text-xs text-gray-500 mt-0.5">Apply VAT/NHIL/GETFund during tax calculation</p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={applyGhanaTax}
-                  onClick={() => setApplyGhanaTax(!applyGhanaTax)}
-                  className={`
-                    relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent
-                    transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2
-                    ${applyGhanaTax ? 'bg-blue-600' : 'bg-gray-200'}
-                  `}
-                >
-                  <span
-                    className={`
-                      pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0
-                      transition duration-200 ease-in-out
-                      ${applyGhanaTax ? 'translate-x-5' : 'translate-x-0'}
-                    `}
-                  />
-                </button>
-              </div>
-
-              <div className="flex justify-between items-center">
-                <span className="text-gray-700 font-medium">
-                  {applyGhanaTax ? "Subtotal (tax inclusive):" : "Subtotal:"}
-                </span>
-                <span className="font-semibold text-gray-900 text-lg">
-                  {currency}{applyGhanaTax ? total.toFixed(2) : baseSubtotal.toFixed(2)}
-                </span>
-              </div>
-              {totalDiscount > 0 && (
-                <div className="flex justify-between items-center text-sm">
-                  <span className="text-gray-600">Discounts</span>
-                  <span className="font-medium text-rose-600 tabular-nums">−{currency}{totalDiscount.toFixed(2)}</span>
-                </div>
-              )}
-              {applyGhanaTax && (
-                <div className="text-xs text-gray-500 italic -mt-1">
-                  Base amount: {currency}{baseSubtotal.toFixed(2)}
-                </div>
-              )}
-              {applyGhanaTax && legacyTaxAmounts && subtotal > 0 && (() => {
-                const countryCode = businessCountry ? normalizeCountry(businessCountry) : null
-                const isGhana = countryCode === "GH"
-                
-                // CRITICAL: Only show Ghana tax labels for GH businesses
-                if (isGhana) {
-                  if (!legacyTaxAmounts) {
-                    return null
-                  }
-                  return (
-                    <>
-                      <div className="border-t border-gray-200 pt-3 space-y-2">
-                        <div className="flex justify-between items-center text-sm">
-                          {legacyTaxAmounts.nhil > 0 && (
-                            <div className="flex justify-between items-center text-sm">
-                              <span className="text-gray-600">NHIL:</span>
-                              <span className="text-gray-700">{currency}{legacyTaxAmounts.nhil.toFixed(2)}</span>
-                            </div>
-                          )}
-                          {legacyTaxAmounts.getfund > 0 && (
-                            <div className="flex justify-between items-center text-sm">
-                              <span className="text-gray-600">GETFund:</span>
-                              <span className="text-gray-700">{currency}{legacyTaxAmounts.getfund.toFixed(2)}</span>
-                            </div>
-                          )}
-                          {legacyTaxAmounts.vat > 0 && (
-                            <div className="flex justify-between items-center text-sm">
-                              <span className="text-gray-600">VAT:</span>
-                              <span className="text-gray-700">{currency}{legacyTaxAmounts.vat.toFixed(2)}</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex justify-between items-center pt-2 border-t border-gray-200">
-                        <span className="text-gray-700 font-medium">Total Tax:</span>
-                        <span className="font-semibold text-gray-900">{currency}{legacyTaxAmounts.totalTax.toFixed(2)}</span>
-                      </div>
-                    </>
-                  )
-                } else {
-                  // Non-GH: Show generic VAT only
-                  if (!legacyTaxAmounts) {
-                    return null
-                  }
-                  return (
-                    <div className="border-t border-gray-200 pt-3 space-y-2">
-                      <div className="flex justify-between items-center text-sm">
-                        <span className="text-gray-600">VAT:</span>
-                        <span className="text-gray-700">{currency}{legacyTaxAmounts.vat.toFixed(2)}</span>
-                      </div>
-                      <div className="flex justify-between items-center pt-2 border-t border-gray-200">
-                        <span className="text-gray-700 font-medium">Total Tax:</span>
-                        <span className="font-semibold text-gray-900">{currency}{legacyTaxAmounts.totalTax.toFixed(2)}</span>
-                      </div>
-                    </div>
-                  )
-                }
-              })()}
-              <div className="flex justify-between items-center pt-3 border-t-2 border-slate-200">
-                <span className="text-slate-900 font-bold text-lg">Total:</span>
-                <span className="font-bold text-slate-900 text-xl tabular-nums">{currency}{total.toFixed(2)}</span>
-              </div>
-            </div>
-          </div>
-
-          {items.some((item) => item.petroleum_product_id) && (
-            <div className="bg-blue-50/30 border border-blue-100 rounded-lg p-6 mt-6">
-              <h3 className="text-xs font-bold text-blue-700 uppercase tracking-wider mb-1">
-                Petroleum levies included in fuel price
-              </h3>
-              <p className="mb-3 text-xs text-gray-500">
-                Statutory levies are already included in the commercial selling price. They
-                are disclosed for information and are not added to the invoice total.
-              </p>
-              <div className="space-y-3">
-                {items
-                  .filter((item) => item.petroleum_product_id)
-                  .map((item) => (
-                    <PetroleumInvoiceLine
-                      key={`petroleum-${item.id}`}
-                      businessId={businessId}
-                      productId={item.petroleum_product_id!}
-                      quantity={Number(item.quantity) || 0}
-                      transactionDate={issueDate}
-                      lineTotal={getLineSubtotal(item)}
-                      currencySymbol={currency}
-                      onPreview={(preview) => {
-                        const status = preview?.status ?? null
-                        const vatTreatment = preview?.vat_treatment ?? null
-                        setItems((prev) => {
-                          const current = prev.find((entry) => entry.id === item.id)
-                          if (
-                            !current ||
-                            (current.petroleum_calculation_status === status &&
-                              (current.petroleum_vat_treatment ?? null) === vatTreatment)
-                          ) {
-                            return prev
-                          }
-                          return prev.map((entry) =>
-                            entry.id === item.id
-                              ? {
-                                  ...entry,
-                                  petroleum_calculation_status: status,
-                                  petroleum_vat_treatment: vatTreatment,
-                                }
-                              : entry
-                          )
-                        })
-                      }}
-                    />
-                  ))}
               </div>
             </div>
           )}
 
-          {/* Action Buttons */}
-          <div className="space-y-4 pt-4">
-            {/* Save Button */}
-            <div className="flex items-center justify-end gap-4">
+          <form onSubmit={handleSubmit}>
+            {/* Main Document Card (Paper Metaphor) */}
+            <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden">
+
+              {/* 1. Header Section */}
+              <div className="p-8 border-b border-slate-100 dark:border-slate-700">
+                <div className="flex flex-col md:flex-row justify-between items-start gap-8">
+                  <div>
+                    <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight mb-1">Edit Invoice</h1>
+                    <p className="text-sm text-slate-500">
+                      {invoice?.status === "draft"
+                        ? "Editing a draft financial document"
+                        : `Editing invoice ${invoiceNumber || "(no number assigned)"}`}
+                    </p>
+                  </div>
+                  <div className="w-full md:w-auto flex flex-col items-end gap-1">
+                    <div className="text-right">
+                      <span className="block text-xs uppercase font-bold text-slate-400 tracking-wider mb-1">Invoice Number</span>
+                      <div className="text-sm font-mono text-slate-400 bg-slate-50 px-3 py-1.5 rounded border border-slate-200 inline-block">
+                        {invoiceNumber || "AUTO-ASSIGNED"}
+                      </div>
+                    </div>
+                    <p className="text-[10px] text-slate-400 mt-1 max-w-[200px] text-right">
+                      {invoice?.source_type === "order"
+                        ? "System-generated for invoices created from orders."
+                        : invoice?.status === "draft"
+                          ? "Assigned automatically upon finalization."
+                          : "Invoice numbers cannot be changed after issuance."}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Customer & Dates Section */}
+              <div className="p-8 grid grid-cols-1 md:grid-cols-2 gap-8 lg:gap-12">
+                {/* Customer Selection */}
+                <div className="space-y-4" data-tour="service-invoice-customer">
+                  <div className="flex justify-between items-end">
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">Bill To</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomerModal(true)}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-800 flex items-center gap-1"
+                    >
+                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                      </svg>
+                      New Customer
+                    </button>
+                  </div>
+                  <MenuSelect
+                    value={selectedCustomerId}
+                    onValueChange={setSelectedCustomerId}
+                    options={customerMenuOptions}
+                    placeholder="Select a customer..."
+                    size="lg"
+                    className="bg-slate-50 hover:bg-slate-100 dark:bg-slate-700"
+                  />
+                  {selectedCustomerId && (() => {
+                    const c = customers.find((x) => x.id === selectedCustomerId)
+                    if (c?.address || c?.email || c?.phone) {
+                      return (
+                        <div className="text-xs text-slate-500 pl-1 space-y-1 border-l-2 border-slate-100 dark:border-slate-700">
+                          {c.address && <p>{c.address}</p>}
+                          {c.email && <p>{c.email}</p>}
+                          {c.phone && <p>{c.phone}</p>}
+                        </div>
+                      )
+                    }
+                    return null
+                  })()}
+                </div>
+
+                {/* Dates & Meta */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Issue Date</label>
+                    <input
+                      type="date"
+                      value={issueDate}
+                      onChange={(e) => setIssueDate(e.target.value)}
+                      required
+                      className="w-full bg-slate-50 border border-slate-200 text-slate-900 text-sm rounded-md focus:ring-blue-500 focus:border-blue-500 p-2.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Due Date</label>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 text-slate-900 text-sm rounded-md focus:ring-blue-500 focus:border-blue-500 p-2.5"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Payment Terms</label>
+                    <input
+                      type="text"
+                      value={paymentTerms}
+                      onChange={(e) => setPaymentTerms(e.target.value)}
+                      placeholder="e.g., Net 30 days"
+                      className="w-full bg-slate-50 border border-slate-200 text-slate-900 text-sm rounded-md focus:ring-blue-500 focus:border-blue-500 p-2.5"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. High Density Line Items Table */}
+              <div className="border-t border-slate-200 dark:border-slate-700" data-tour="service-invoice-lines">
+                <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 sm:px-6 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={addItem}
+                    className="text-sm font-medium text-slate-600 hover:text-slate-900 flex items-center gap-1.5"
+                  >
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                    </svg>
+                    Add Line Item
+                  </button>
+                  {isUnderService && (
+                    <button
+                      type="button"
+                      onClick={addMaterialLine}
+                      disabled={materialsPickerButtonDisabled(materialsPickerState)}
+                      className="text-sm font-medium text-slate-600 hover:text-slate-900 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                      </svg>
+                      {materialsPickerButtonLabel(materialsPickerState)}
+                    </button>
+                  )}
+                </div>
+                {isUnderService &&
+                  materialsPickerState !== "idle" &&
+                  materialsPickerState !== "ready" &&
+                  materialsPickerMessage && (
+                    <div
+                      className="border-b border-slate-200 bg-amber-50 px-4 py-2.5 sm:px-6 text-sm text-amber-900"
+                      role="status"
+                      data-testid="invoice-materials-picker-status"
+                    >
+                      <p>{materialsPickerMessage}</p>
+                      <div className="mt-1.5 flex flex-wrap gap-3">
+                        {(materialsPickerState === "empty" || materialsPickerState === "tier-blocked") && businessId && (
+                          <Link
+                            href={serviceMaterialsSetupHref(businessId)}
+                            className="font-medium text-blue-700 underline underline-offset-2"
+                          >
+                            Open Materials
+                          </Link>
+                        )}
+                        {(materialsPickerState === "error" ||
+                          materialsPickerState === "auth" ||
+                          materialsPickerState === "business-missing") && (
+                          <button
+                            type="button"
+                            className="font-medium text-blue-700 underline underline-offset-2"
+                            onClick={() => {
+                              if (businessId) void loadBillableMaterials(businessId)
+                            }}
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[56rem] table-fixed text-sm text-left">
+                    <colgroup>
+                      <col style={{ width: "38%" }} />
+                      <col style={{ width: "5.75rem" }} />
+                      <col style={{ width: "9.5rem" }} />
+                      <col style={{ width: "13.5rem" }} />
+                      <col style={{ width: "9.5rem" }} />
+                      <col style={{ width: "2.75rem" }} />
+                    </colgroup>
+                    <thead className="bg-slate-50 dark:bg-slate-900/50 text-xs text-slate-500 uppercase border-b border-slate-200">
+                      <tr>
+                        <th className="min-w-0 px-4 py-3 font-semibold sm:px-6">Item Description</th>
+                        <th className="whitespace-nowrap px-3 py-3 text-center font-semibold sm:px-4">Qty</th>
+                        <th className="whitespace-nowrap px-3 py-3 text-right font-semibold sm:px-4">Price</th>
+                        <th className="whitespace-nowrap px-3 py-3 text-right font-semibold sm:px-4">Discount</th>
+                        <th className="whitespace-nowrap px-4 py-3 text-right font-semibold sm:px-6">Total</th>
+                        <th className="w-10 py-3" aria-label="Actions" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {items.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-6 py-12 text-center text-slate-400 italic bg-slate-50/30">
+                            No line items added. Use &quot;Add Line Item&quot; above to start.
+                          </td>
+                        </tr>
+                      ) : (
+                        items.map((item) => (
+                          <InvoiceLineItemRow
+                            key={item.id}
+                            item={item}
+                            productMenuOptions={productMenuOptions}
+                            materialMenuOptions={materialMenuOptions}
+                            showMaterialPicker={isUnderService}
+                            amountCurrencyCode={currencyCode}
+                            onUpdate={updateItem}
+                            onCommit={commitItem}
+                            onRemove={removeItem}
+                            onSelectProduct={selectProduct}
+                            onSelectMaterial={selectMaterial}
+                          />
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {items.some((item) => item.petroleum_product_id) && (
+                  <div className="px-8 py-6 border-t border-slate-200 bg-blue-50/20">
+                    <h3 className="text-xs font-bold text-blue-700 uppercase tracking-wider mb-1">
+                      Petroleum levies included in fuel price
+                    </h3>
+                    <p className="mb-3 text-xs text-slate-500">
+                      Statutory levies are already included in the commercial selling price.
+                      They are disclosed for information and are not added to the invoice total.
+                    </p>
+                    <div className="space-y-3">
+                      {items
+                        .filter((item) => item.petroleum_product_id)
+                        .map((item) => (
+                          <PetroleumInvoiceLine
+                            key={`petroleum-${item.id}`}
+                            businessId={businessId}
+                            productId={item.petroleum_product_id!}
+                            quantity={Number(item.quantity) || 0}
+                            transactionDate={issueDate}
+                            lineTotal={getLineSubtotal(item)}
+                            currencySymbol={currency}
+                            onPreview={(preview) => {
+                              const status = preview?.status ?? null
+                              const vatTreatment = preview?.vat_treatment ?? null
+                              setItems((prev) => {
+                                const current = prev.find((entry) => entry.id === item.id)
+                                if (
+                                  !current ||
+                                  (current.petroleum_calculation_status === status &&
+                                    (current.petroleum_vat_treatment ?? null) === vatTreatment)
+                                ) {
+                                  return prev
+                                }
+                                return prev.map((entry) =>
+                                  entry.id === item.id
+                                    ? {
+                                        ...entry,
+                                        petroleum_calculation_status: status,
+                                        petroleum_vat_treatment: vatTreatment,
+                                      }
+                                    : entry
+                                )
+                              })
+                            }}
+                          />
+                        ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Financial Summary Panel */}
+              <div className="p-8 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-2 gap-12">
+                <div className="space-y-5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Internal Notes</label>
+                    <textarea
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 text-slate-900 text-sm rounded-md focus:ring-blue-500 focus:border-blue-500 p-3"
+                      rows={4}
+                      placeholder="Add notes about payment terms or internal details (visible on invoice)..."
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Footer Message</label>
+                    <textarea
+                      value={footerMessage}
+                      onChange={(e) => setFooterMessage(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 text-slate-900 text-sm rounded-md focus:ring-blue-500 focus:border-blue-500 p-3"
+                      rows={2}
+                      placeholder="Message to display at the bottom of the invoice..."
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-3" data-tour="service-invoice-tax">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-sm font-semibold text-slate-800">Add Ghana taxes</span>
+                        <p className="text-xs text-slate-500 mt-0.5">Apply VAT/NHIL/GetFund during tax calculation</p>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={applyGhanaTax}
+                        onClick={() => setApplyGhanaTax(!applyGhanaTax)}
+                        className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 ${applyGhanaTax ? 'bg-blue-600' : 'bg-slate-300'}`}
+                      >
+                        <span className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${applyGhanaTax ? 'translate-x-4' : 'translate-x-0'}`} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Subtotal */}
+                  <div className="flex justify-between items-center text-sm text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="font-medium tabular-nums">
+                      {formatMoney(applyGhanaTax ? total : baseSubtotal, currencyCode)}
+                    </span>
+                  </div>
+
+                  {/* Discounts */}
+                  {totalDiscount > 0 && (
+                    <div className="flex justify-between items-center text-sm text-slate-600">
+                      <span>Discounts</span>
+                      <span className="font-medium tabular-nums text-rose-600">
+                        −{formatMoney(totalDiscount, currencyCode)}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Tax breakdown (Visual Only) */}
+                  {applyGhanaTax && legacyTaxAmounts && (
+                    <div className="py-3 border-y border-slate-100 space-y-2">
+                      {isGhana && (
+                        <>
+                          {legacyTaxAmounts.nhil > 0 && (
+                            <div className="flex justify-between items-center text-xs text-slate-500">
+                              <span>NHIL (2.5%)</span>
+                              <span className="tabular-nums">{formatMoney(legacyTaxAmounts.nhil, currencyCode)}</span>
+                            </div>
+                          )}
+                          {legacyTaxAmounts.getfund > 0 && (
+                            <div className="flex justify-between items-center text-xs text-slate-500">
+                              <span>GETFund (2.5%)</span>
+                              <span className="tabular-nums">{formatMoney(legacyTaxAmounts.getfund, currencyCode)}</span>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <div className="flex justify-between items-center text-xs text-slate-500">
+                        <span>VAT</span>
+                        <span className="tabular-nums">{formatMoney(legacyTaxAmounts.vat, currencyCode)}</span>
+                      </div>
+
+                      {/* Realtime Breakdown Block */}
+                      <div className="mt-2 bg-slate-50 rounded p-2 text-[10px] text-slate-600">
+                        <div className="flex justify-between mb-1">
+                          <span>Base Amount:</span>
+                          <span className="tabular-nums">{formatMoney(baseSubtotal, currencyCode)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Tax Component:</span>
+                          <span className="tabular-nums">{formatMoney(tax, currencyCode)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Grand Total */}
+                  <div className="flex justify-between items-center pt-2">
+                    <span className="text-base font-bold text-slate-900">Total</span>
+                    <span className="text-xl font-bold text-slate-900 tabular-nums">
+                      {formatMoney(total, currencyCode)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 5. Sticky Action Footer */}
+            <div className="mt-8 flex flex-wrap items-center justify-end gap-3 sticky bottom-4 z-10" data-tour="service-invoice-save">
               <button
                 type="button"
                 onClick={() => router.back()}
-                className="px-6 py-3 border border-gray-300 rounded-lg text-gray-700 font-medium hover:bg-gray-50 transition-colors"
+                className="px-4 py-2 bg-white border border-slate-300 rounded shadow-sm text-slate-700 text-sm font-medium hover:bg-slate-50"
               >
                 Cancel
               </button>
+              <div className="h-6 w-px bg-slate-300 mx-1"></div>
+
               {invoice?.status === "draft" && (
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-6 py-3 bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-lg font-medium hover:from-blue-700 hover:to-indigo-700 shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  className="px-5 py-2 bg-white border border-slate-300 rounded shadow-sm text-slate-700 text-sm font-medium hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
-                  {saving ? (
-                    <>
-                      <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                      Saving...
-                    </>
-                  ) : (
-                    <>
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
-                      Save Changes
-                    </>
-                  )}
+                  {saving ? "Saving..." : "Save Changes"}
                 </button>
               )}
-            </div>
 
-            {/* Send Invoice Section - Show for non-paid invoices */}
-            {invoice && invoice.status !== "paid" && (
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-gray-200">
-                <SendMethodDropdown
-                  value={sendMethod}
-                  onChange={setSendMethod}
-                  showIssueAndDownloadOption
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowSendModal(true)}
-                  className="px-6 py-3 bg-gradient-to-r from-green-600 to-green-700 text-white rounded-lg font-medium hover:from-green-700 hover:to-green-800 shadow-lg transition-all flex items-center gap-2"
-                >
-                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-                  </svg>
-                  Send Invoice
-                </button>
-              </div>
-            )}
-          </div>
-        </form>
+              {invoice && invoice.status !== "paid" && (
+                <>
+                  <SendMethodDropdown
+                    value={sendMethod}
+                    onChange={setSendMethod}
+                    showIssueAndDownloadOption
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSendModal(true)}
+                    className="px-6 py-2 bg-slate-900 border border-transparent rounded shadow text-white text-sm font-medium hover:bg-black flex items-center gap-2"
+                  >
+                    Send Invoice
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
+                    </svg>
+                  </button>
+                </>
+              )}
+            </div>
+          </form>
 
         {/* Create Customer Modal */}
         {showCustomerModal && (
@@ -2067,6 +1909,7 @@ function InvoiceEditPageContent() {
             }}
           />
         )}
+        </div>
       </div>
     </Wrapper>
   )
