@@ -304,6 +304,10 @@ export function mapInvoiceItemsForInsert(
         item.line_subtotal != null
           ? Number(item.line_subtotal)
           : Math.round((qty * unit_price - discount_amount) * 100) / 100,
+      // Bulk inserts take the union of keys across rows. Explicit defaults keep
+      // ordinary lines valid when another line in the same invoice is petroleum.
+      petroleum_levies: [],
+      petroleum_calculation_version: 1,
     }
   })
 }

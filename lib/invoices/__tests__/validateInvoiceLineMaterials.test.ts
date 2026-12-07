@@ -226,5 +226,7 @@ describe("mapInvoiceItemsForInsert", () => {
     )
     expect(rows[0].material_id).toBeNull()
     expect(rows[0].product_service_id).toBe(productId)
+    expect(rows[0].petroleum_levies).toEqual([])
+    expect(rows[0].petroleum_calculation_version).toBe(1)
   })
 })
