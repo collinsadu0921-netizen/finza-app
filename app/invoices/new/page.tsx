@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react"
+import { useState, useEffect, useCallback, useMemo } from "react"
 import { useRouter, usePathname, useSearchParams } from "next/navigation"
 import Link from "next/link"
 import { supabase } from "@/lib/supabaseClient"
@@ -158,15 +158,6 @@ function NewInvoicePageContent() {
     "/service/invoices",
     businessId || requestedBusinessId
   )
-  const previousBusinessIdRef = useRef<string>("")
-
-  useEffect(() => {
-    const previous = previousBusinessIdRef.current
-    if (previous && previous !== businessId) {
-      setSelectedCustomerId("")
-    }
-    previousBusinessIdRef.current = businessId
-  }, [businessId])
   const [petroleumProducts, setPetroleumProducts] = useState<
     Array<{ id: string; code: string; name: string; unit: string }>
   >([])
