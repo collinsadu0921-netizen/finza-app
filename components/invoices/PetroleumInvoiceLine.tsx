@@ -51,8 +51,14 @@ export default function PetroleumInvoiceLine({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const requestId = useRef(0)
+  const hasEmittedPreview = useRef(false)
 
   useEffect(() => {
+    // Ignore the initial null preview so an already-saved draft keeps its
+    // stored VAT treatment instead of briefly flipping petroleum lines to
+    // taxable before the first preview response arrives.
+    if (preview === null && !hasEmittedPreview.current) return
+    hasEmittedPreview.current = true
     onPreview?.(preview)
   }, [preview, onPreview])
 
