@@ -184,6 +184,10 @@ function InvoiceEditPageContent() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
   const [businessId, setBusinessId] = useState("")
+  const invoicesListHref = buildServiceRoute(
+    "/service/invoices",
+    businessId || resolvedBusinessId
+  )
   const [petroleumProducts, setPetroleumProducts] = useState<
     Array<{ id: string; code: string; name: string; unit: string }>
   >([])
@@ -1149,7 +1153,7 @@ function InvoiceEditPageContent() {
             {error}
           </div>
           <button
-            onClick={() => router.push("/service/invoices")}
+            onClick={() => router.push(invoicesListHref)}
             className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700"
           >
             Back to Invoices
@@ -1168,7 +1172,7 @@ function InvoiceEditPageContent() {
           <div className="flex items-center justify-between mb-8">
             <button
               type="button"
-              onClick={() => router.back()}
+              onClick={() => router.push(invoicesListHref)}
               className="group flex items-center gap-2 text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors"
             >
               <svg className="w-4 h-4 transition-transform group-hover:-translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1340,7 +1344,8 @@ function InvoiceEditPageContent() {
                 {isUnderService &&
                   materialsPickerState !== "idle" &&
                   materialsPickerState !== "ready" &&
-                  materialsPickerMessage && (
+                  materialsPickerMessage &&
+                  !items.some((item) => item.petroleum_product_id) && (
                     <div
                       className="border-b border-slate-200 bg-amber-50 px-4 py-2.5 sm:px-6 text-sm text-amber-900"
                       role="status"
@@ -1905,7 +1910,12 @@ function InvoiceEditPageContent() {
             onClose={() => setShowSendModal(false)}
             onSuccess={() => {
               setShowSendModal(false)
-              loadData()
+              router.push(
+                buildServiceRoute(
+                  `/service/invoices/${invoice.id}/view`,
+                  businessId || resolvedBusinessId
+                )
+              )
             }}
           />
         )}

@@ -21,6 +21,7 @@ import { formatMoney } from "@/lib/money"
 // FINZA Design System Components
 import { StatusBadge } from "@/components/ui/StatusBadge"
 import { getCurrentBusiness, getSelectedBusinessId, setSelectedBusinessId } from "@/lib/business"
+import { buildServiceRoute } from "@/lib/service/routes"
 import { buildWhatsAppLink } from "@/lib/communication/whatsappLink"
 import { downloadInvoicePdfDocument } from "@/lib/invoices/downloadInvoicePdfClient"
 import { PrepareEvatDraftCard } from "@/components/invoices/PrepareEvatDraftCard"
@@ -250,6 +251,10 @@ export default function InvoiceViewPage() {
 
   const [loading, setLoading] = useState(true)
   const [invoice, setInvoice] = useState<Invoice | null>(null)
+  const invoicesListHref = buildServiceRoute(
+    "/service/invoices",
+    resolvedBusinessId ?? invoice?.business_id ?? null
+  )
   const [businessCountry, setBusinessCountry] = useState<string | null>(null)
   const [items, setItems] = useState<InvoiceItem[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
@@ -725,7 +730,7 @@ Thank you.`
             throw new Error(data.error || "Failed to delete invoice")
           }
           setToast({ message: "Invoice deleted", type: "success" })
-          router.push("/service/invoices")
+          router.push(invoicesListHref)
         } catch (err: any) {
           setToast({ message: err.message || "Failed to delete invoice", type: "error" })
         }
@@ -792,7 +797,7 @@ Thank you.`
               {error || "We encountered an issue retrieving this invoice."}
             </p>
             <button
-              onClick={() => router.push("/service/invoices")}
+              onClick={() => router.push(invoicesListHref)}
               className="bg-mj-slate-900 text-white px-6 py-2 rounded-md hover:bg-black font-medium transition-all text-sm"
             >
               Return to Invoices
@@ -847,7 +852,7 @@ Thank you.`
           {/* Top Navigation */}
           <div className="mb-5 print-hide">
             <button
-              onClick={() => router.back()}
+              onClick={() => router.push(invoicesListHref)}
               className="group inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition-colors hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
             >
               <svg className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -900,7 +905,14 @@ Thank you.`
                   {!readOnly && invoice.status === "draft" && (
                     <button
                       type="button"
-                      onClick={() => router.push(`/service/invoices/${invoiceId}/edit`)}
+                      onClick={() =>
+                        router.push(
+                          buildServiceRoute(
+                            `/service/invoices/${invoiceId}/edit`,
+                            resolvedBusinessId ?? invoice.business_id
+                          )
+                        )
+                      }
                       className="inline-flex h-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                     >
                       Edit

@@ -6,6 +6,7 @@ import Link from "next/link"
 import { supabase } from "@/lib/supabaseClient"
 import ProtectedLayout from "@/components/ProtectedLayout"
 import { getBusinessForUser, getCurrentBusiness } from "@/lib/business"
+import { buildServiceRoute } from "@/lib/service/routes"
 import { calculateTaxes, getLegacyTaxAmounts } from "@/lib/taxEngine"
 import SendInvoiceChoiceModal, { SendMethod } from "@/components/invoices/SendInvoiceChoiceModal"
 import InvoicePreviewModal from "@/components/invoices/InvoicePreviewModal"
@@ -152,6 +153,10 @@ function NewInvoicePageContent() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const [businessId, setBusinessId] = useState("")
+  const invoicesListHref = buildServiceRoute(
+    "/service/invoices",
+    businessId || requestedBusinessId
+  )
   const [petroleumProducts, setPetroleumProducts] = useState<
     Array<{ id: string; code: string; name: string; unit: string }>
   >([])
@@ -218,7 +223,9 @@ function NewInvoicePageContent() {
   const [selectedUsageId, setSelectedUsageId] = useState("")
 
   const invoiceViewHref = (id: string) =>
-    pathname?.startsWith("/service") ? `/service/invoices/${id}/view` : `/invoices/${id}/view`
+    pathname?.startsWith("/service")
+      ? buildServiceRoute(`/service/invoices/${id}/view`, businessId || null)
+      : `/invoices/${id}/view`
 
   useEffect(() => {
     loadData()
@@ -954,7 +961,7 @@ function NewInvoicePageContent() {
           {/* Header / Nav */}
           <div className="flex items-center justify-between mb-8">
             <button
-              onClick={() => router.back()}
+              onClick={() => router.push(invoicesListHref)}
               className="group flex items-center gap-2 text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors"
             >
               <svg className="w-4 h-4 transition-transform group-hover:-translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1205,7 +1212,8 @@ function NewInvoicePageContent() {
               {businessIndustry === "service" &&
                 materialsPickerState !== "idle" &&
                 materialsPickerState !== "ready" &&
-                materialsPickerMessage && (
+                materialsPickerMessage &&
+                !items.some((item) => item.petroleum_product_id) && (
                   <div
                     className="border-b border-slate-200 bg-amber-50 px-4 py-2.5 sm:px-6 text-sm text-amber-900"
                     role="status"
