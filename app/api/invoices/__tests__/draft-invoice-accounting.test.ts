@@ -227,19 +227,30 @@ describe("I4 — Payment create API returns 400 for draft invoice", () => {
         }
       }
       if (table === "businesses") {
-        return {
-          select: jest.fn(() => ({
-            eq: jest.fn(() => ({
-              single: jest.fn(() =>
-                Promise.resolve({ data: { id: "biz", address_country: "GH" }, error: null })
-              ),
-            })),
-          })),
+        const businessChain: any = {
+          eq: jest.fn(() => businessChain),
+          is: jest.fn(() => businessChain),
+          maybeSingle: jest.fn(() =>
+            Promise.resolve({ data: { id: "biz", industry: "retail" }, error: null })
+          ),
+          single: jest.fn(() =>
+            Promise.resolve({
+              data: { id: "biz", industry: "retail", address_country: "GH" },
+              error: null,
+            })
+          ),
         }
+        return { select: jest.fn(() => businessChain) }
       }
       return {
         select: jest.fn(() => ({
-          eq: jest.fn(() => ({ is: jest.fn(() => Promise.resolve({ data: [], error: null })) })),
+          eq: jest.fn(() => ({
+            is: jest.fn(() => Promise.resolve({ data: [], error: null })),
+            limit: jest.fn(() => ({
+              maybeSingle: jest.fn(() => Promise.resolve({ data: null, error: null })),
+            })),
+            maybeSingle: jest.fn(() => Promise.resolve({ data: null, error: null })),
+          })),
         })),
         insert: jest.fn(() => ({ select: jest.fn(() => ({ single: jest.fn(() => Promise.resolve({ data: null, error: null })) })) })),
       }

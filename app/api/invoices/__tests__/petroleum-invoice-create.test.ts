@@ -13,6 +13,7 @@ jest.mock("@/lib/supabaseServer", () => ({
 }))
 jest.mock("@/lib/business", () => ({
   getCurrentBusiness: jest.fn(),
+  resolveBusinessScopeForUser: jest.fn(),
 }))
 jest.mock("@/lib/archivedBusiness", () => ({
   assertBusinessNotArchived: jest.fn(() => Promise.resolve()),
@@ -36,7 +37,7 @@ jest.mock("@/lib/tax/ghanaTaxScheduleMetadata", () => ({
 }))
 
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
-import { getCurrentBusiness } from "@/lib/business"
+import { getCurrentBusiness, resolveBusinessScopeForUser } from "@/lib/business"
 import { calculateInvoicePetroleumLine } from "@/lib/invoices/petroleumLevy"
 
 const BUSINESS_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -250,6 +251,10 @@ describe("POST /api/invoices/create — petroleum disclosure", () => {
     ;(getCurrentBusiness as jest.Mock).mockResolvedValue({
       id: BUSINESS_ID,
       industry: "service",
+    })
+    ;(resolveBusinessScopeForUser as jest.Mock).mockResolvedValue({
+      ok: true,
+      businessId: BUSINESS_ID,
     })
     ;(createSupabaseServerClient as jest.Mock).mockResolvedValue(fakeClient())
     ;(calculateInvoicePetroleumLine as jest.Mock).mockResolvedValue(petroleumResult("ready"))

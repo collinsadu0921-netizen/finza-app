@@ -12,7 +12,9 @@ module.exports = {
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/$1',
     // Next resolves "server-only" to empty.js under react-server; Jest uses default (throws).
-    '^server-only$': '<rootDir>/node_modules/server-only/empty.js',
+    // Use a tracked test shim so the test suite does not depend on an incomplete
+    // node_modules copy of the marker package.
+    '^server-only$': '<rootDir>/test/shims/server-only.js',
   },
   transform: {
     '^.+\\.(ts|tsx)$': ['ts-jest', {
