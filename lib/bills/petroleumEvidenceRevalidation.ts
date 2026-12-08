@@ -113,7 +113,7 @@ export async function revalidatePetroleumBillEvidence(
   const { data: items, error: itemsError } = await supabase
     .from("bill_items")
     .select(
-      "id, qty, unit_price, discount_amount, line_subtotal, petroleum_product_id, petroleum_product_code, petroleum_quantity, petroleum_unit, petroleum_transaction_date, petroleum_levy_treatment, petroleum_calculation_status, petroleum_calculated_total, petroleum_supplier_total, petroleum_difference_total, petroleum_payable_levy_total, petroleum_supplier_amounts_complete, petroleum_config_fingerprint, petroleum_levies"
+      "id, qty, unit_price, discount_amount, line_subtotal, petroleum_product_id, petroleum_product_code, petroleum_quantity, petroleum_unit, petroleum_transaction_date, petroleum_levy_treatment, petroleum_vat_treatment, petroleum_calculation_status, petroleum_calculated_total, petroleum_supplier_total, petroleum_difference_total, petroleum_payable_levy_total, petroleum_supplier_amounts_complete, petroleum_config_fingerprint, petroleum_levies"
     )
     .eq("bill_id", billId)
     .not("petroleum_product_id", "is", null)
@@ -196,6 +196,17 @@ export async function revalidatePetroleumBillEvidence(
         422,
         "PETROLEUM_LEVY_UNRESOLVED",
         "The current approved configuration does not resolve this petroleum bill line. Recalculate the bill lines and keep the bill in draft until the configuration is resolved."
+      )
+    }
+
+    if (
+      row.petroleum_vat_treatment != null &&
+      String(row.petroleum_vat_treatment) !== String(calculated.vat.treatment)
+    ) {
+      return fail(
+        422,
+        "PETROLEUM_CALCULATION_STALE",
+        "The approved petroleum VAT treatment changed. " + STALE_ERROR
       )
     }
 

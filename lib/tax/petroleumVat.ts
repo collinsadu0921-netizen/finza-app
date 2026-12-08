@@ -75,3 +75,39 @@ export function splitInvoiceLinesForPetroleumVat<T extends PetroleumVatLine>(
 
   return { taxableLineItems, exemptSubtotal }
 }
+
+export type PetroleumVatBillLine = {
+  qty: number | string
+  unit_price: number | string
+  discount_amount?: number | string | null
+}
+
+/**
+ * Supplier Bill lines use `qty` rather than `quantity`. The treatment map is
+ * keyed by the line index and comes from the tenant-approved classification
+ * resolved server-side, never from the client payload.
+ */
+export function splitBillLinesForPetroleumVat<T extends PetroleumVatBillLine>(
+  lineItems: T[],
+  treatmentByIndex: Map<number, string | null | undefined>
+): { taxableLines: T[]; exemptSubtotal: number } {
+  const taxableLines: T[] = []
+  let exemptSubtotal = 0
+
+  lineItems.forEach((line, index) => {
+    const treatment = treatmentByIndex.get(index)
+    if (isPetroleumVatTreatmentTaxable(treatment)) {
+      taxableLines.push(line)
+      return
+    }
+    const lineTotal =
+      Math.round(
+        ((Number(line.qty) || 0) * (Number(line.unit_price) || 0) -
+          (Number(line.discount_amount) || 0)) *
+          100
+      ) / 100
+    exemptSubtotal = Math.round((exemptSubtotal + lineTotal) * 100) / 100
+  })
+
+  return { taxableLines, exemptSubtotal }
+}

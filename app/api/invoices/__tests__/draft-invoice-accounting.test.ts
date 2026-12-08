@@ -143,7 +143,9 @@ describe("I1/I4 — Draft invoice accounting guards", () => {
       .single()
 
     expect(error).toBeTruthy()
-    expect(String(error?.message ?? "")).toMatch(/Cannot post payment for draft invoice|Issue the invoice first/i)
+    expect(String(error?.message ?? "")).toMatch(
+      /PAYMENT_INVOICE_DRAFT|Cannot post payment for draft invoice|Issue the invoice first/i
+    )
     await supabase.from("invoices").delete().eq("id", inv.id)
   })
 

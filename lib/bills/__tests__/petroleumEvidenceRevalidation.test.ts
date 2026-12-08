@@ -70,6 +70,7 @@ function row(overrides: Record<string, unknown> = {}) {
     petroleum_unit: "litres",
     petroleum_transaction_date: "2026-02-15",
     petroleum_levy_treatment: "included",
+    petroleum_vat_treatment: "standard",
     petroleum_calculation_status: "ready",
     petroleum_calculated_total: "10.00",
     petroleum_supplier_total: null,
@@ -115,6 +116,14 @@ describe("revalidatePetroleumBillEvidence", () => {
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
       value: calculated,
+      vat: {
+        id: "vat-class-standard",
+        version: 1,
+        treatment: "standard",
+        legalReference: "SYNTHETIC TEST CLASSIFICATION",
+        effectiveStart: "2025-01-01",
+        effectiveEnd: "2026-12-31",
+      },
     })
   })
 
@@ -143,6 +152,14 @@ describe("revalidatePetroleumBillEvidence", () => {
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
       value: { ...calculated, calculated_total: "12.00", config_fingerprint: "fp-2" },
+      vat: {
+        id: "vat-class-standard",
+        version: 1,
+        treatment: "standard",
+        legalReference: "SYNTHETIC TEST CLASSIFICATION",
+        effectiveStart: "2025-01-01",
+        effectiveEnd: "2026-12-31",
+      },
     })
     const result = await revalidatePetroleumBillEvidence(
       client(),
@@ -159,6 +176,14 @@ describe("revalidatePetroleumBillEvidence", () => {
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
       value: { ...calculated, status: "legal_confirmation_required" },
+      vat: {
+        id: "vat-class-standard",
+        version: 1,
+        treatment: "standard",
+        legalReference: "SYNTHETIC TEST CLASSIFICATION",
+        effectiveStart: "2025-01-01",
+        effectiveEnd: "2026-12-31",
+      },
     })
     const result = await revalidatePetroleumBillEvidence(
       client(),
@@ -169,5 +194,29 @@ describe("revalidatePetroleumBillEvidence", () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.code).toBe("PETROLEUM_LEVY_UNRESOLVED")
+  })
+
+  it("rejects a changed approved VAT treatment", async () => {
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: calculated,
+      vat: {
+        id: "vat-class-exempt",
+        version: 1,
+        treatment: "exempt",
+        legalReference: "SYNTHETIC TEST CLASSIFICATION",
+        effectiveStart: "2025-01-01",
+        effectiveEnd: "2026-12-31",
+      },
+    })
+    const result = await revalidatePetroleumBillEvidence(
+      client(),
+      BUSINESS,
+      BILL,
+      "2026-02-15"
+    )
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.code).toBe("PETROLEUM_CALCULATION_STALE")
   })
 })

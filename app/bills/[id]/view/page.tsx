@@ -16,6 +16,7 @@ import {
   petroleumStatusClass,
   petroleumStatusLabel,
   petroleumTreatmentLabel,
+  petroleumVatTreatmentLabel,
 } from "@/components/bills/petroleumLevyDisplay"
 
 type Bill = {
@@ -102,6 +103,7 @@ type BillItem = {
   petroleum_quantity?: string | null
   petroleum_transaction_date?: string | null
   petroleum_levy_treatment?: string | null
+  petroleum_vat_treatment?: string | null
   petroleum_calculation_status?: string | null
   petroleum_calculated_total?: string | null
   petroleum_supplier_total?: string | null
@@ -596,6 +598,11 @@ Thank you.`
                             <span className="text-xs text-slate-500">
                               {petroleumTreatmentLabel(item.petroleum_levy_treatment)}
                             </span>
+                            {item.petroleum_product_id && (
+                              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                VAT: {petroleumVatTreatmentLabel(item.petroleum_vat_treatment)}
+                              </span>
+                            )}
                             <span
                               className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${petroleumStatusClass(
                                 item.petroleum_calculation_status

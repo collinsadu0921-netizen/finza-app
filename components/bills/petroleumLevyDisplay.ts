@@ -35,3 +35,17 @@ export function petroleumTreatmentLabel(
   if (treatment === "separate") return "Separately charged by supplier"
   return "—"
 }
+
+const VAT_TREATMENT_LABEL: Record<string, string> = {
+  standard: "Standard-rated",
+  zero_rated: "Zero-rated",
+  exempt: "Exempt",
+  out_of_scope: "Out of scope",
+  taxable: "Taxable",
+}
+
+export function petroleumVatTreatmentLabel(
+  treatment: string | null | undefined
+): string {
+  return VAT_TREATMENT_LABEL[treatment ?? ""] ?? "Not recorded"
+}

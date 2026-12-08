@@ -16,7 +16,14 @@ import {
   toPetroleumBillItemColumns,
   type PetroleumLevyResult,
 } from "@/lib/bills/petroleumLevy"
+import type { PetroleumVatClassification } from "@/lib/tax/petroleumVatClassification"
+import { splitBillLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 import { revalidatePetroleumBillEvidence } from "@/lib/bills/petroleumEvidenceRevalidation"
+
+type BillPetroleumLine = {
+  result: PetroleumLevyResult
+  vat: PetroleumVatClassification
+}
 
 type HeaderDiscountRejection = {
   error: string
@@ -287,7 +294,7 @@ export async function PUT(
       }
     }
 
-    const petroleumByIndex = new Map<number, PetroleumLevyResult>()
+    const petroleumByIndex = new Map<number, BillPetroleumLine>()
     if (replacingPetroleumLines) {
       const effectiveDate = String(issue_date ?? existingBill.issue_date ?? "")
       for (let index = 0; index < items.length; index += 1) {
@@ -324,18 +331,18 @@ export async function PUT(
             { status: levied.status }
           )
         }
-        petroleumByIndex.set(index, levied.value)
+        petroleumByIndex.set(index, { result: levied.value, vat: levied.vat })
       }
     }
 
     const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
-      (result) => !isPetroleumLevyResolved(result.status)
+      (entry) => !isPetroleumLevyResolved(entry.result.status)
     )
 
     const levyAdditionByIndex = new Map<number, number>()
-    for (const [index, result] of petroleumByIndex) {
-      if (result.treatment === "separate" && result.payable_levy_total != null) {
-        levyAdditionByIndex.set(index, Number(result.payable_levy_total) || 0)
+    for (const [index, entry] of petroleumByIndex) {
+      if (entry.result.treatment === "separate" && entry.result.payable_levy_total != null) {
+        levyAdditionByIndex.set(index, Number(entry.result.payable_levy_total) || 0)
       }
     }
     const totalLevyAddition =
@@ -350,7 +357,7 @@ export async function PUT(
             "This bill has a petroleum levy line that is not verified. Keep it in draft until the statutory configuration is resolved.",
           code: "PETROLEUM_LEVY_UNRESOLVED",
           petroleum_issues: Array.from(petroleumByIndex.values()).flatMap(
-            (result) => result.issues
+            (entry) => entry.result.issues
           ),
         },
         { status: 422 }
@@ -476,12 +483,21 @@ export async function PUT(
       updateData.total                    = grandTotal
 
     } else if (items && items.length > 0) {
-      // ── Standard bill: taxes apply to the tax-inclusive taxable pool; ─────
-      // separately charged petroleum levies sit outside that pool and are
-      // added once after tax.
+      // ── Standard bill: taxes apply only to the tax-inclusive taxable pool; ─
+      // exempt/zero-rated petroleum value is added at face value and never
+      // attracts VAT, NHIL or GETFund. Separately charged petroleum levies sit
+      // outside that pool and are added once after tax.
       updateData.bill_type = "standard"
 
-      const taxablePool = Math.round(items.reduce((sum: number, item: any) => {
+      const petroleumVatByIndex = new Map<number, string>()
+      for (const [index, entry] of petroleumByIndex) {
+        petroleumVatByIndex.set(index, entry.vat.treatment)
+      }
+      const { taxableLines, exemptSubtotal } = splitBillLinesForPetroleumVat(
+        items,
+        petroleumVatByIndex
+      )
+      const taxablePool = Math.round(taxableLines.reduce((sum: number, item: any) => {
         const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
         const discount = Number(item.discount_amount) || 0
         return sum + Math.round((lineTotal - discount) * 100) / 100
@@ -494,23 +510,23 @@ export async function PUT(
           true
         )
         taxResult = {
-          subtotalBeforeTax: Math.round((baseAmount + totalLevyAddition) * 100) / 100,
+          subtotalBeforeTax: Math.round((baseAmount + exemptSubtotal + totalLevyAddition) * 100) / 100,
           nhil: taxBreakdown.nhil,
           getfund: taxBreakdown.getfund,
           covid: taxBreakdown.covid,
           vat: taxBreakdown.vat,
           totalTax: taxBreakdown.totalTax,
-          grandTotal: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
+          grandTotal: Math.round((taxablePool + exemptSubtotal + totalLevyAddition) * 100) / 100,
         }
       } else {
         taxResult = {
-          subtotalBeforeTax: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
+          subtotalBeforeTax: Math.round((taxablePool + exemptSubtotal + totalLevyAddition) * 100) / 100,
           nhil: 0,
           getfund: 0,
           covid: 0,
           vat: 0,
           totalTax: 0,
-          grandTotal: Math.round((taxablePool + totalLevyAddition) * 100) / 100,
+          grandTotal: Math.round((taxablePool + exemptSubtotal + totalLevyAddition) * 100) / 100,
         }
       }
 
@@ -703,7 +719,9 @@ export async function PUT(
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
           ...(levied
-            ? toPetroleumBillItemColumns(levied, { pricingBasisVersion: 2 })
+            ? toPetroleumBillItemColumns(levied.result, levied.vat, {
+                pricingBasisVersion: 2,
+              })
             : {}),
         }
       })

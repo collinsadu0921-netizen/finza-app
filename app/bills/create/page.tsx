@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { supabase } from "@/lib/supabaseClient"
 import { getBusinessForUser, getCurrentBusiness } from "@/lib/business"
 import { calculateGhanaTaxes, calculateGhanaTaxesFromLineItems, calculateBaseFromTotalIncludingTaxes } from "@/lib/ghanaTaxEngine"
+import { splitBillLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
 import { getCurrencySymbol } from "@/lib/currency"
 import { resolveCurrencyDisplay } from "@/lib/currency/resolveCurrencyDisplay"
 import { normalizeCountry } from "@/lib/payments/eligibility"
@@ -39,6 +40,7 @@ type LineItem = {
   petroleum_supplier_amounts: Record<string, string>
   petroleum_calculation_status?: string | null
   petroleum_levy_payable_total?: string | null
+  petroleum_vat_treatment?: string | null
 }
 
 const round2 = (value: number): number => Math.round((value || 0) * 100) / 100
@@ -564,13 +566,23 @@ export default function CreateBillPage() {
   }
 
   // Calculate totals
-  // Taxable lines are tax-inclusive; separately charged petroleum levies are
-  // added once after tax and never enter the VAT pool.
-  const taxablePool = items.reduce((sum, item) => {
+  // Only lines whose approved petroleum classification is taxable (and all
+  // ordinary lines) enter the VAT pool. Exempt/zero-rated petroleum value is
+  // added at face value. Separately charged petroleum levies are added once
+  // after tax and never enter the VAT pool.
+  const petroleumVatByIndex = new Map<number, string | null | undefined>(
+    items.map((item, index) => [index, item.petroleum_vat_treatment ?? null])
+  )
+  const { taxableLines, exemptSubtotal } = splitBillLinesForPetroleumVat(
+    items,
+    petroleumVatByIndex
+  )
+  const taxablePool = taxableLines.reduce((sum, item) => {
     const lineTotal = (Number(item.qty) || 0) * (Number(item.unit_price) || 0)
     const discount = getDiscountAmount(item)
     return sum + lineTotal - discount
   }, 0)
+  const allLinesPool = taxablePool + exemptSubtotal
   const totalLevyAddition = items.reduce(
     (sum, item) => sum + (Number(item.petroleum_levy_payable_total) || 0),
     0
@@ -585,23 +597,23 @@ export default function CreateBillPage() {
           true
         )
         return {
-          subtotalBeforeTax: baseAmount + totalLevyAddition,
+          subtotalBeforeTax: baseAmount + exemptSubtotal + totalLevyAddition,
           nhil: taxBreakdown.nhil,
           getfund: taxBreakdown.getfund,
           covid: taxBreakdown.covid,
           vat: taxBreakdown.vat,
           totalTax: taxBreakdown.totalTax,
-          grandTotal: taxablePool + totalLevyAddition,
+          grandTotal: allLinesPool + totalLevyAddition,
         }
       })()
     : {
-        subtotalBeforeTax: taxablePool + totalLevyAddition,
+        subtotalBeforeTax: allLinesPool + totalLevyAddition,
         nhil: 0,
         getfund: 0,
         covid: 0,
         vat: 0,
         totalTax: 0,
-        grandTotal: taxablePool + totalLevyAddition,
+        grandTotal: allLinesPool + totalLevyAddition,
       }
 
   const currency = fxEnabled && fxCurrencyCode
@@ -1586,6 +1598,7 @@ export default function CreateBillPage() {
                                         petroleum_product_id: next.product_id,
                                         petroleum_levy_treatment: next.treatment,
                                         petroleum_supplier_amounts: next.supplier_amounts,
+                                        petroleum_vat_treatment: null,
                                         description:
                                           next.product_id &&
                                           product &&
@@ -1600,12 +1613,14 @@ export default function CreateBillPage() {
                             onPreview={(preview) => {
                               const status = preview?.status ?? null
                               const payable = preview?.payable_levy_total ?? null
+                              const treatment = preview?.vat_treatment ?? null
                               setItems((prev) => {
                                 const current = prev.find((entry) => entry.id === item.id)
                                 if (
                                   !current ||
                                   (current.petroleum_calculation_status === status &&
-                                    (current.petroleum_levy_payable_total ?? null) === payable)
+                                    (current.petroleum_levy_payable_total ?? null) === payable &&
+                                    (current.petroleum_vat_treatment ?? null) === treatment)
                                 ) {
                                   return prev
                                 }
@@ -1615,6 +1630,7 @@ export default function CreateBillPage() {
                                         ...entry,
                                         petroleum_calculation_status: status,
                                         petroleum_levy_payable_total: payable,
+                                        petroleum_vat_treatment: treatment,
                                       }
                                     : entry
                                 )

@@ -57,6 +57,7 @@ jest.mock("@/lib/bills/petroleumLevy", () => {
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { getUserRole } from "@/lib/userRoles"
 import { calculateSupplierBillPetroleumLine } from "@/lib/bills/petroleumLevy"
+import { calculateBaseFromTotalIncludingTaxes } from "@/lib/ghanaTaxEngine"
 
 const BUSINESS_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 const BILL_ID = "bill5555-5555-4555-8555-555555555555"
@@ -84,6 +85,14 @@ function petroleumResult(status: "ready" | "legal_confirmation_required") {
   const resolved = status === "ready"
   return {
     ok: true as const,
+    vat: {
+      id: "vat-class-standard",
+      version: 1,
+      treatment: "standard" as const,
+      legalReference: "SYNTHETIC TEST CLASSIFICATION",
+      effectiveStart: "2025-01-01",
+      effectiveEnd: "2026-12-31",
+    },
     value: {
       product_id: PRODUCT_ID,
       product_code: "AGO",
@@ -280,6 +289,9 @@ describe("Stage 13 supplier bill petroleum integration", () => {
   beforeEach(() => {
     jest.clearAllMocks()
     ;(getUserRole as jest.Mock).mockResolvedValue("owner")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue(
+      petroleumResult("ready")
+    )
   })
 
   it("persists the breakdown and keeps the bill in draft when the levy is unresolved", async () => {
@@ -349,6 +361,138 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     >
     expect(itemsInsert[0].petroleum_product_id).toBeUndefined()
     expect(itemsInsert[0].line_subtotal).toBe(500)
+  })
+
+  it("excludes VAT-exempt petroleum from the Ghana tax base", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ...base,
+      vat: { ...base.vat, treatment: "exempt", id: "vat-class-exempt" },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel",
+            qty: 1000,
+            unit_price: 10.1,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    expect(Number(billInsert.subtotal)).toBe(10100)
+    expect(Number(billInsert.vat)).toBe(0)
+    expect(Number(billInsert.nhil)).toBe(0)
+    expect(Number(billInsert.getfund)).toBe(0)
+    expect(Number(billInsert.total_tax)).toBe(0)
+    expect(Number(billInsert.total)).toBe(10100)
+
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0]).toMatchObject({
+      petroleum_vat_treatment: "exempt",
+      petroleum_vat_classification_id: "vat-class-exempt",
+    })
+  })
+
+  it("taxes only the ordinary portion of a mixed petroleum/taxable bill", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    const base = petroleumResult("ready")
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ...base,
+      vat: { ...base.vat, treatment: "exempt" },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel",
+            qty: 1000,
+            unit_price: 10,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+          },
+          { description: "Depot handling", qty: 1, unit_price: 1000, discount_amount: 0 },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    const expected = calculateBaseFromTotalIncludingTaxes(1000, true)
+    expect(Number(billInsert.subtotal)).toBe(
+      Math.round((expected.baseAmount + 10000) * 100) / 100
+    )
+    expect(Number(billInsert.total_tax)).toBe(expected.taxBreakdown.totalTax)
+    expect(Number(billInsert.total)).toBe(11000)
+  })
+
+  it("keeps an ordinary taxable bill taxed when Apply Ghana Taxes is on", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [{ description: "Consulting", qty: 1, unit_price: 1000, discount_amount: 0 }],
+      })
+    )
+
+    expect(response.status).toBe(201)
+    const billInsert = inserts.find((entry) => entry.table === "bills")?.payload as Record<
+      string,
+      unknown
+    >
+    const expected = calculateBaseFromTotalIncludingTaxes(1000, true)
+    expect(Number(billInsert.subtotal)).toBe(expected.baseAmount)
+    expect(Number(billInsert.total_tax)).toBe(expected.taxBreakdown.totalTax)
+    expect(Number(billInsert.total)).toBe(1000)
+  })
+
+  it("fails closed when the approved petroleum VAT classification is unresolved", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 422,
+      code: "VAT_CLASSIFICATION_UNRESOLVED",
+      error: "No approved petroleum VAT classification covers this product on 2026-11-24.",
+    })
+
+    const response = await POST(
+      request({ ...BASE_BODY, apply_taxes: true })
+    )
+
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.code).toBe("VAT_CLASSIFICATION_UNRESOLVED")
+    expect(inserts.some((entry) => entry.table === "bills")).toBe(false)
   })
 
   it("rejects a retried submission for the same supplier invoice", async () => {
@@ -461,6 +605,7 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     const base = petroleumResult("ready")
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
+      vat: base.vat,
       value: {
         ...base.value,
         treatment: "included",
@@ -505,6 +650,7 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     const base = petroleumResult("ready")
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
+      vat: base.vat,
       value: {
         ...base.value,
         treatment: "separate",
@@ -553,6 +699,7 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     const base = petroleumResult("ready")
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
+      vat: base.vat,
       value: {
         ...base.value,
         treatment: "separate",
@@ -603,6 +750,7 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     const base = petroleumResult("ready")
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
+      vat: base.vat,
       value: {
         ...base.value,
         treatment: "separate",
@@ -651,6 +799,7 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     const base = petroleumResult("ready")
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue({
       ok: true,
+      vat: base.vat,
       value: {
         ...base.value,
         status: "reconciliation_required",

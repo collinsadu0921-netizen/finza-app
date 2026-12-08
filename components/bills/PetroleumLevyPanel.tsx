@@ -45,6 +45,8 @@ export type PetroleumLevyPreview = {
   payable_levy_total: string | null
   supplier_amounts_complete: boolean
   issues: string[]
+  /** Tenant-approved treatment resolved for this product/date, when available. */
+  vat_treatment?: string | null
 }
 
 export default function PetroleumLevyPanel({
@@ -123,7 +125,14 @@ export default function PetroleumLevyPanel({
           setError(data.error || "Could not calculate petroleum levies.")
           return
         }
-        setPreview(data.petroleum ?? null)
+        setPreview(
+          data.petroleum
+            ? {
+                ...data.petroleum,
+                vat_treatment: data.vat?.treatment ?? null,
+              }
+            : null
+        )
       } catch {
         if (id === requestId.current) {
           setPreview(null)

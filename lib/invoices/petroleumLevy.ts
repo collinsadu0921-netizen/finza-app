@@ -17,7 +17,10 @@ import {
 } from "@/lib/bills/petroleumLevy"
 import { loadCalculationConfiguration } from "@/lib/service/petroleumTax/calculation/resolveConfiguration"
 import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
-import { isPetroleumVatTreatment, type PetroleumVatTreatment } from "@/lib/tax/petroleumVat"
+import {
+  resolvePetroleumVatClassification,
+  type PetroleumVatClassification,
+} from "@/lib/tax/petroleumVatClassification"
 
 export type InvoicePetroleumLineInput = {
   productId: string
@@ -26,14 +29,7 @@ export type InvoicePetroleumLineInput = {
   lineTotal?: string | number | null
 }
 
-export type InvoicePetroleumVatClassification = {
-  id: string
-  version: number
-  treatment: PetroleumVatTreatment
-  legalReference: string
-  effectiveStart: string
-  effectiveEnd: string
-}
+export type InvoicePetroleumVatClassification = PetroleumVatClassification
 
 export type InvoicePetroleumFailure = {
   ok: false
@@ -139,68 +135,20 @@ export async function resolveInvoicePetroleumVatClassification(
   | { ok: true; value: InvoicePetroleumVatClassification }
   | { ok: false; code: InvoicePetroleumFailure["code"]; error: string }
 > {
-  const { data, error } = await supabase
-    .from("petroleum_vat_product_classifications")
-    .select(
-      "id, product_id, vat_treatment, legal_reference, version, effective_start_date, effective_end_date, status"
-    )
-    .eq("business_id", businessId)
-    .eq("product_id", productId)
-    .eq("status", "approved")
-    .lte("effective_start_date", transactionDate)
-    .gte("effective_end_date", transactionDate)
-    .order("version", { ascending: false })
-
-  if (error) {
+  const result = await resolvePetroleumVatClassification(
+    supabase,
+    businessId,
+    productId,
+    transactionDate
+  )
+  if (!result.ok) {
     return {
       ok: false,
-      code: "VAT_CLASSIFICATION_UNAVAILABLE",
-      error:
-        "Approved petroleum VAT classifications could not be loaded; the invoice line was not verified.",
+      code: result.code,
+      error: result.error,
     }
   }
-
-  const rows = Array.isArray(data) ? data : []
-  if (rows.length === 0) {
-    return {
-      ok: false,
-      code: "VAT_CLASSIFICATION_UNRESOLVED",
-      error:
-        `No approved petroleum VAT classification covers this product on ${transactionDate}. ` +
-        "Configure and approve the classification before saving or issuing this invoice.",
-    }
-  }
-  if (rows.length > 1) {
-    return {
-      ok: false,
-      code: "VAT_CLASSIFICATION_CONFLICT",
-      error:
-        "More than one approved petroleum VAT classification covers this product and date. Resolve the configuration conflict before saving this invoice.",
-    }
-  }
-
-  const row = rows[0] as Record<string, unknown>
-  const treatment = row.vat_treatment
-  if (!isPetroleumVatTreatment(treatment)) {
-    return {
-      ok: false,
-      code: "VAT_CLASSIFICATION_UNRESOLVED",
-      error:
-        "The approved petroleum VAT classification has an unsupported treatment. Correct the classification before saving this invoice.",
-    }
-  }
-
-  return {
-    ok: true,
-    value: {
-      id: String(row.id),
-      version: Number(row.version),
-      treatment,
-      legalReference: String(row.legal_reference ?? ""),
-      effectiveStart: String(row.effective_start_date ?? "").slice(0, 10),
-      effectiveEnd: String(row.effective_end_date ?? "").slice(0, 10),
-    },
-  }
+  return { ok: true, value: result.value }
 }
 
 export async function calculateInvoicePetroleumLine(

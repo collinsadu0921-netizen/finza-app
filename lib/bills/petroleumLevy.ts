@@ -30,6 +30,10 @@ import type {
   LevyApplicabilityStatus,
 } from "@/lib/service/petroleumTax/calculation/types"
 import { isPetroleumTaxModuleEnabled } from "@/lib/service/petroleumTax/moduleAvailability"
+import {
+  resolvePetroleumVatClassification,
+  type PetroleumVatClassification,
+} from "@/lib/tax/petroleumVatClassification"
 
 export type PetroleumLevyTreatment = "included" | "separate"
 
@@ -104,12 +108,16 @@ export type PetroleumLevyFailure = {
     | "INVALID_TREATMENT"
     | "INVALID_SUPPLIER_AMOUNT"
     | "CONFIG_UNAVAILABLE"
+    | "VAT_CLASSIFICATION_UNRESOLVED"
+    | "VAT_CLASSIFICATION_CONFLICT"
+    | "VAT_CLASSIFICATION_UNAVAILABLE"
   error: string
 }
 
 export type PetroleumLevySuccess = {
   ok: true
   value: PetroleumLevyResult
+  vat: PetroleumVatClassification
 }
 
 export type PetroleumLevyOutcome = PetroleumLevySuccess | PetroleumLevyFailure
@@ -362,6 +370,7 @@ export function buildPetroleumLevyResult(params: {
  */
 export function toPetroleumBillItemColumns(
   result: PetroleumLevyResult,
+  vat: PetroleumVatClassification,
   options: {
     pricingBasisVersion?: 1 | 2
     statusOverride?: PetroleumLevyResultStatus
@@ -375,6 +384,12 @@ export function toPetroleumBillItemColumns(
     petroleum_transaction_date: result.transaction_date,
     petroleum_levy_treatment: result.treatment,
     petroleum_calculation_status: options.statusOverride ?? result.status,
+    petroleum_vat_treatment: vat.treatment,
+    petroleum_vat_classification_id: vat.id,
+    petroleum_vat_classification_version: vat.version,
+    petroleum_vat_legal_reference: vat.legalReference,
+    petroleum_vat_effective_start: vat.effectiveStart,
+    petroleum_vat_effective_end: vat.effectiveEnd,
     petroleum_levies: result.components,
     petroleum_calculated_total: result.calculated_total,
     petroleum_supplier_total: result.supplier_reported_total,
@@ -472,6 +487,14 @@ export async function calculateSupplierBillPetroleumLine(
   const lineTotal =
     lineTotalRaw && DECIMAL.test(lineTotalRaw) ? normalizeDecimal(lineTotalRaw, 2) : null
 
+  const vat = await resolvePetroleumVatClassification(
+    supabase,
+    businessId,
+    product.id as string,
+    transactionDate
+  )
+  if (!vat.ok) return fail(vat.code, vat.error, 422)
+
   return {
     ok: true,
     value: buildPetroleumLevyResult({
@@ -489,5 +512,6 @@ export async function calculateSupplierBillPetroleumLine(
       supplierAmounts: supplierAmounts.value,
       config,
     }),
+    vat: vat.value,
   }
 }

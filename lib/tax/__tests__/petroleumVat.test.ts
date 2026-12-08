@@ -11,6 +11,7 @@ import {
   isPetroleumVatTreatment,
   isPetroleumVatTreatmentTaxable,
   splitInvoiceLinesForPetroleumVat,
+  splitBillLinesForPetroleumVat,
 } from "../petroleumVat"
 
 describe("petroleum VAT treatment mapping", () => {
@@ -74,6 +75,47 @@ describe("splitInvoiceLinesForPetroleumVat", () => {
       new Map()
     )
     expect(taxableLineItems).toEqual([fuel])
+    expect(exemptSubtotal).toBe(0)
+  })
+})
+
+describe("splitBillLinesForPetroleumVat", () => {
+  const fuel = { qty: 1000, unit_price: 10, discount_amount: 0 }
+  const handling = { qty: 1, unit_price: 500, discount_amount: 0 }
+
+  it("removes exempt fuel and keeps the ordinary line taxable", () => {
+    const { taxableLines, exemptSubtotal } = splitBillLinesForPetroleumVat(
+      [fuel, handling],
+      new Map([[0, "exempt"]])
+    )
+    expect(taxableLines).toEqual([handling])
+    expect(exemptSubtotal).toBe(10000)
+  })
+
+  it("keeps standard-rated petroleum in the VAT base", () => {
+    const { taxableLines, exemptSubtotal } = splitBillLinesForPetroleumVat(
+      [fuel, handling],
+      new Map([[0, "standard"]])
+    )
+    expect(taxableLines).toEqual([fuel, handling])
+    expect(exemptSubtotal).toBe(0)
+  })
+
+  it("uses the bill qty field and line-level discount", () => {
+    const { taxableLines, exemptSubtotal } = splitBillLinesForPetroleumVat(
+      [{ qty: 10, unit_price: 100, discount_amount: 50 }],
+      new Map([[0, "exempt"]])
+    )
+    expect(taxableLines).toHaveLength(0)
+    expect(exemptSubtotal).toBe(950)
+  })
+
+  it("defaults a missing treatment to taxable", () => {
+    const { taxableLines, exemptSubtotal } = splitBillLinesForPetroleumVat(
+      [fuel],
+      new Map()
+    )
+    expect(taxableLines).toEqual([fuel])
     expect(exemptSubtotal).toBe(0)
   })
 })
