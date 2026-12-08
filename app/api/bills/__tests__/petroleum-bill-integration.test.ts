@@ -450,6 +450,12 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     )
     expect(Number(billInsert.total_tax)).toBe(expected.taxBreakdown.totalTax)
     expect(Number(billInsert.total)).toBe(11000)
+
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(Array.isArray(itemsInsert[0].petroleum_levies)).toBe(true)
+    expect(itemsInsert[1].petroleum_levies).toEqual([])
   })
 
   it("keeps an ordinary taxable bill taxed when Apply Ghana Taxes is on", async () => {

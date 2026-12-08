@@ -594,6 +594,7 @@ export async function POST(request: NextRequest) {
             (levyAdditionByIndex.get(index) || 0),
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
+          petroleum_levies: [],
           ...(levied ? toPetroleumBillItemColumns(levied.result, levied.vat) : {}),
         }
       })
