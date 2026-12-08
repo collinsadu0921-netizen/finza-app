@@ -456,6 +456,8 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     >
     expect(Array.isArray(itemsInsert[0].petroleum_levies)).toBe(true)
     expect(itemsInsert[1].petroleum_levies).toEqual([])
+    expect(itemsInsert[1].petroleum_pricing_basis_version).toBe(2)
+    expect(itemsInsert[1].petroleum_supplier_amounts_complete).toBe(false)
   })
 
   it("keeps an ordinary taxable bill taxed when Apply Ghana Taxes is on", async () => {

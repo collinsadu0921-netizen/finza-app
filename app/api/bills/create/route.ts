@@ -595,6 +595,8 @@ export async function POST(request: NextRequest) {
           material_id: mid,
           account_id: mid ? materialCoaId : item.account_id || null,
           petroleum_levies: [],
+          petroleum_pricing_basis_version: 2,
+          petroleum_supplier_amounts_complete: false,
           ...(levied ? toPetroleumBillItemColumns(levied.result, levied.vat) : {}),
         }
       })
