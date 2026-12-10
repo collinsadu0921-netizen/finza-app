@@ -1321,6 +1321,7 @@ function EditBillPageContent() {
                                         petroleum_supplier_amounts: next.supplier_amounts,
                                         petroleum_vat_treatment: null,
                                         petroleum_inventory: true,
+                                        material_id: next.product_id ? null : entry.material_id,
                                         description:
                                           next.product_id &&
                                           product &&
@@ -1377,7 +1378,7 @@ function EditBillPageContent() {
                             </span>
                           </label>
                         )}
-                        {materials.length > 0 && (
+                        {materials.length > 0 && !item.petroleum_product_id && (
                           <div className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-600">
                             {item.material_id ? (
                               <div className="flex flex-wrap items-center gap-3">

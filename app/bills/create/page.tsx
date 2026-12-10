@@ -1608,6 +1608,7 @@ export default function CreateBillPage() {
                                         petroleum_supplier_amounts: next.supplier_amounts,
                                         petroleum_vat_treatment: null,
                                         petroleum_inventory: true,
+                                        material_id: next.product_id ? null : entry.material_id,
                                         description:
                                           next.product_id &&
                                           product &&
@@ -1665,7 +1666,7 @@ export default function CreateBillPage() {
                           </label>
                         )}
                         {/* Per-line inventory toggle (only shown if business has materials) */}
-                        {materials.length > 0 && (
+                        {materials.length > 0 && !item.petroleum_product_id && (
                           <div className="mt-3 pt-3 border-t border-slate-100">
                             {item.material_id ? (
                               <div className="flex items-center gap-3 flex-wrap">

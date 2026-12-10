@@ -325,6 +325,17 @@ export async function PUT(
               (Number(item.discount_amount) || 0)) *
               100
           ) / 100
+        if (String(item.material_id ?? "").trim()) {
+          return NextResponse.json(
+            {
+              error:
+                "A petroleum purchase line cannot also be linked to service-material inventory. Use Petroleum Inventory (1460) for fuel.",
+              code: "PETROLEUM_INVENTORY_MATERIAL_CONFLICT",
+              item_index: index,
+            },
+            { status: 422 }
+          )
+        }
         const levied = await calculateSupplierBillPetroleumLine(
           supabase,
           billBusinessId,

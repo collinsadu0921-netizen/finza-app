@@ -79,6 +79,17 @@ ALTER TABLE public.bill_items
     OR petroleum_product_id IS NOT NULL
   ) NOT VALID;
 
+-- A petroleum purchase line must never be routed through service-material
+-- inventory. Fuel is valued in 1460 only; service materials remain in 1450.
+ALTER TABLE public.bill_items
+  DROP CONSTRAINT IF EXISTS bill_items_petroleum_material_identity_check;
+ALTER TABLE public.bill_items
+  ADD CONSTRAINT bill_items_petroleum_material_identity_check
+  CHECK (
+    petroleum_product_id IS NULL
+    OR material_id IS NULL
+  ) NOT VALID;
+
 COMMENT ON COLUMN public.bill_items.petroleum_inventory IS
   'True when the approved policy / user resale flag requires this petroleum purchase line to be capitalised to Petroleum Inventory (1460).';
 COMMENT ON COLUMN public.bill_items.petroleum_recoverable_levy_total IS

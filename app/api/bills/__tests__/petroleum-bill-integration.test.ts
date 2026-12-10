@@ -615,6 +615,36 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     expect(inserts.some((entry) => entry.table === "bills")).toBe(false)
   })
 
+  it("rejects a petroleum line linked to service-material inventory", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel",
+            qty: 1000,
+            unit_price: 10,
+            discount_amount: 0,
+            material_id: "material-1",
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+            petroleum_inventory: true,
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.code).toBe("PETROLEUM_INVENTORY_MATERIAL_CONFLICT")
+    expect(inserts.some((entry) => entry.table === "bills")).toBe(false)
+  })
+
   it("taxes only the ordinary portion of a mixed petroleum/taxable bill", async () => {
     const inserts: InsertCapture[] = []
     installSupabase({ inserts, openUpdates: [] })
