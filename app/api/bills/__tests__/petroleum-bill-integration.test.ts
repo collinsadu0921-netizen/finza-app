@@ -53,10 +53,14 @@ jest.mock("@/lib/bills/petroleumLevy", () => {
     calculateSupplierBillPetroleumLine: jest.fn(),
   }
 })
+jest.mock("@/lib/bills/petroleumInventory", () => ({
+  resolveBillLinePetroleumInventory: jest.fn(),
+}))
 
 import { createSupabaseServerClient } from "@/lib/supabaseServer"
 import { getUserRole } from "@/lib/userRoles"
 import { calculateSupplierBillPetroleumLine } from "@/lib/bills/petroleumLevy"
+import { resolveBillLinePetroleumInventory } from "@/lib/bills/petroleumInventory"
 import { calculateBaseFromTotalIncludingTaxes } from "@/lib/ghanaTaxEngine"
 
 const BUSINESS_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -292,6 +296,21 @@ describe("Stage 13 supplier bill petroleum integration", () => {
     ;(calculateSupplierBillPetroleumLine as jest.Mock).mockResolvedValue(
       petroleumResult("ready")
     )
+    ;(resolveBillLinePetroleumInventory as jest.Mock).mockImplementation(
+      (_supabase: unknown, params: { requestedInventory: boolean }) =>
+        Promise.resolve({
+          ok: true,
+          value: {
+            inventory: params.requestedInventory,
+            recoverable_levy_total: 0,
+            non_recoverable_levy_total: 0,
+            supplier_cost_treatment: null,
+            recoverable_classification: null,
+            policy_snapshot: [],
+            conflict: null,
+          },
+        })
+    )
   })
 
   it("persists the breakdown and keeps the bill in draft when the levy is unresolved", async () => {
@@ -409,6 +428,191 @@ describe("Stage 13 supplier bill petroleum integration", () => {
       petroleum_vat_treatment: "exempt",
       petroleum_vat_classification_id: "vat-class-exempt",
     })
+  })
+
+  it("capitalises a petroleum purchase to inventory when requested", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel for resale",
+            qty: 1000,
+            unit_price: 10.1,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+            petroleum_inventory: true,
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(201)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0]).toMatchObject({
+      petroleum_inventory: true,
+      petroleum_recoverable_levy_total: 0,
+      petroleum_non_recoverable_levy_total: 0,
+    })
+  })
+
+  it("forces expense when the approved policy does not permit inventory", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(resolveBillLinePetroleumInventory as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        inventory: false,
+        recoverable_levy_total: 0,
+        non_recoverable_levy_total: 0,
+        supplier_cost_treatment: "expense",
+        recoverable_classification: null,
+        policy_snapshot: [],
+        conflict: null,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel for own use",
+            qty: 1000,
+            unit_price: 10,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+            petroleum_inventory: true,
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(201)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0].petroleum_inventory).toBe(false)
+  })
+
+  it("records recoverable levies separately from inventory cost", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(resolveBillLinePetroleumInventory as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        inventory: true,
+        recoverable_levy_total: 50,
+        non_recoverable_levy_total: 30,
+        supplier_cost_treatment: "inventory_cost",
+        recoverable_classification: "recoverable",
+        policy_snapshot: [{ policy_id: "policy-1" }],
+        conflict: null,
+      },
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel for resale",
+            qty: 1000,
+            unit_price: 10,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+            petroleum_inventory: true,
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(201)
+    const itemsInsert = inserts.find((entry) => entry.table === "bill_items")?.payload as Array<
+      Record<string, unknown>
+    >
+    expect(itemsInsert[0]).toMatchObject({
+      petroleum_inventory: true,
+      petroleum_recoverable_levy_total: 50,
+      petroleum_non_recoverable_levy_total: 30,
+    })
+    expect(itemsInsert[0].petroleum_inventory_policy_snapshot).toEqual([
+      { policy_id: "policy-1" },
+    ])
+  })
+
+  it("rejects an inventory flag on a line without a petroleum product", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Ordinary line",
+            qty: 1,
+            unit_price: 100,
+            discount_amount: 0,
+            petroleum_inventory: true,
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.code).toBe("PETROLEUM_INVENTORY_REQUIRES_PRODUCT")
+    expect(inserts.some((entry) => entry.table === "bills")).toBe(false)
+  })
+
+  it("rejects conflicting approved inventory policies", async () => {
+    const inserts: InsertCapture[] = []
+    installSupabase({ inserts, openUpdates: [] })
+    ;(resolveBillLinePetroleumInventory as jest.Mock).mockResolvedValue({
+      ok: false,
+      code: "PETROLEUM_INVENTORY_POLICY_CONFLICT",
+      error: "The approved petroleum policies disagree on supplier cost treatment.",
+    })
+
+    const response = await POST(
+      request({
+        ...BASE_BODY,
+        apply_taxes: true,
+        items: [
+          {
+            description: "Diesel",
+            qty: 1000,
+            unit_price: 10,
+            discount_amount: 0,
+            petroleum_product_id: PRODUCT_ID,
+            petroleum_levy_treatment: "included",
+            petroleum_supplier_amounts: [],
+            petroleum_inventory: true,
+          },
+        ],
+      })
+    )
+
+    expect(response.status).toBe(422)
+    const body = await response.json()
+    expect(body.code).toBe("PETROLEUM_INVENTORY_POLICY_CONFLICT")
+    expect(inserts.some((entry) => entry.table === "bills")).toBe(false)
   })
 
   it("taxes only the ordinary portion of a mixed petroleum/taxable bill", async () => {

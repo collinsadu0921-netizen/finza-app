@@ -104,6 +104,8 @@ type BillItem = {
   petroleum_transaction_date?: string | null
   petroleum_levy_treatment?: string | null
   petroleum_vat_treatment?: string | null
+  petroleum_inventory?: boolean | null
+  petroleum_recoverable_levy_total?: string | null
   petroleum_calculation_status?: string | null
   petroleum_calculated_total?: string | null
   petroleum_supplier_total?: string | null
@@ -601,6 +603,17 @@ Thank you.`
                             {item.petroleum_product_id && (
                               <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                                 VAT: {petroleumVatTreatmentLabel(item.petroleum_vat_treatment)}
+                              </span>
+                            )}
+                            {item.petroleum_inventory && (
+                              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                                Petroleum Inventory
+                              </span>
+                            )}
+                            {Number(item.petroleum_recoverable_levy_total ?? 0) > 0 && (
+                              <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-800">
+                                Recoverable levy {docCurrencyDisplay}
+                                {Number(item.petroleum_recoverable_levy_total).toFixed(2)}
                               </span>
                             )}
                             <span

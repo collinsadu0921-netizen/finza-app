@@ -9,8 +9,12 @@ jest.mock("@/lib/bills/petroleumLevy", () => {
   const actual = jest.requireActual("@/lib/bills/petroleumLevy") as Record<string, unknown>
   return { ...actual, calculateSupplierBillPetroleumLine: jest.fn() }
 })
+jest.mock("@/lib/bills/petroleumInventory", () => ({
+  resolveBillLinePetroleumInventory: jest.fn(),
+}))
 
 import { calculateSupplierBillPetroleumLine } from "@/lib/bills/petroleumLevy"
+import { resolveBillLinePetroleumInventory } from "@/lib/bills/petroleumInventory"
 
 const BUSINESS = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 const BILL = "bill-1"
@@ -71,6 +75,8 @@ function row(overrides: Record<string, unknown> = {}) {
     petroleum_transaction_date: "2026-02-15",
     petroleum_levy_treatment: "included",
     petroleum_vat_treatment: "standard",
+    petroleum_inventory: false,
+    petroleum_recoverable_levy_total: 0,
     petroleum_calculation_status: "ready",
     petroleum_calculated_total: "10.00",
     petroleum_supplier_total: null,
@@ -123,6 +129,18 @@ describe("revalidatePetroleumBillEvidence", () => {
         legalReference: "SYNTHETIC TEST CLASSIFICATION",
         effectiveStart: "2025-01-01",
         effectiveEnd: "2026-12-31",
+      },
+    })
+    ;(resolveBillLinePetroleumInventory as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        inventory: false,
+        recoverable_levy_total: 0,
+        non_recoverable_levy_total: 100,
+        supplier_cost_treatment: "expense",
+        recoverable_classification: "non_recoverable",
+        policy_snapshot: [],
+        conflict: null,
       },
     })
   })
@@ -218,5 +236,29 @@ describe("revalidatePetroleumBillEvidence", () => {
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.code).toBe("PETROLEUM_CALCULATION_STALE")
+  })
+
+  it("rejects a changed approved inventory policy", async () => {
+    ;(resolveBillLinePetroleumInventory as jest.Mock).mockResolvedValue({
+      ok: true,
+      value: {
+        inventory: true,
+        recoverable_levy_total: 0,
+        non_recoverable_levy_total: 100,
+        supplier_cost_treatment: "inventory_cost",
+        recoverable_classification: "non_recoverable",
+        policy_snapshot: [],
+        conflict: null,
+      },
+    })
+    const result = await revalidatePetroleumBillEvidence(
+      client(),
+      BUSINESS,
+      BILL,
+      "2026-02-15"
+    )
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.code).toBe("PETROLEUM_INVENTORY_POLICY_STALE")
   })
 })

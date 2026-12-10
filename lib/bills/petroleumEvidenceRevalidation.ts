@@ -13,6 +13,7 @@ import {
   isPetroleumLevyResolved,
   type PetroleumLevyResult,
 } from "@/lib/bills/petroleumLevy"
+import { resolveBillLinePetroleumInventory } from "@/lib/bills/petroleumInventory"
 
 export type PetroleumBillRevalidationResult =
   | { ok: true; hasPetroleumLines: boolean }
@@ -113,7 +114,7 @@ export async function revalidatePetroleumBillEvidence(
   const { data: items, error: itemsError } = await supabase
     .from("bill_items")
     .select(
-      "id, qty, unit_price, discount_amount, line_subtotal, petroleum_product_id, petroleum_product_code, petroleum_quantity, petroleum_unit, petroleum_transaction_date, petroleum_levy_treatment, petroleum_vat_treatment, petroleum_calculation_status, petroleum_calculated_total, petroleum_supplier_total, petroleum_difference_total, petroleum_payable_levy_total, petroleum_supplier_amounts_complete, petroleum_config_fingerprint, petroleum_levies"
+      "id, qty, unit_price, discount_amount, line_subtotal, petroleum_product_id, petroleum_product_code, petroleum_quantity, petroleum_unit, petroleum_transaction_date, petroleum_levy_treatment, petroleum_vat_treatment, petroleum_inventory, petroleum_recoverable_levy_total, petroleum_calculation_status, petroleum_calculated_total, petroleum_supplier_total, petroleum_difference_total, petroleum_payable_levy_total, petroleum_supplier_amounts_complete, petroleum_config_fingerprint, petroleum_levies"
     )
     .eq("bill_id", billId)
     .not("petroleum_product_id", "is", null)
@@ -207,6 +208,33 @@ export async function revalidatePetroleumBillEvidence(
         422,
         "PETROLEUM_CALCULATION_STALE",
         "The approved petroleum VAT treatment changed. " + STALE_ERROR
+      )
+    }
+
+    const inventory = await resolveBillLinePetroleumInventory(supabase, {
+      businessId,
+      productId: String(row.petroleum_product_id),
+      transactionDate,
+      levyComponents: Array.isArray(row.petroleum_levies)
+        ? (row.petroleum_levies as Array<{
+            component_code: string
+            calculated_amount: string | null
+          }>)
+        : [],
+      requestedInventory: row.petroleum_inventory === true,
+    })
+    if (!inventory.ok) {
+      return fail(422, inventory.code, inventory.error)
+    }
+    if (
+      Boolean(row.petroleum_inventory) !== inventory.value.inventory ||
+      Number(row.petroleum_recoverable_levy_total ?? 0) !==
+        inventory.value.recoverable_levy_total
+    ) {
+      return fail(
+        422,
+        "PETROLEUM_INVENTORY_POLICY_STALE",
+        "The approved petroleum inventory policy changed. " + STALE_ERROR
       )
     }
 

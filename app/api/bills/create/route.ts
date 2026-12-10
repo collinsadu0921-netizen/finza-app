@@ -25,10 +25,15 @@ import {
 } from "@/lib/bills/petroleumLevy"
 import type { PetroleumVatClassification } from "@/lib/tax/petroleumVatClassification"
 import { splitBillLinesForPetroleumVat } from "@/lib/tax/petroleumVat"
+import {
+  resolveBillLinePetroleumInventory,
+  type PetroleumInventoryDecision,
+} from "@/lib/bills/petroleumInventory"
 
 type BillPetroleumLine = {
   result: PetroleumLevyResult
   vat: PetroleumVatClassification
+  inventory: PetroleumInventoryDecision
 }
 
 type HeaderDiscountRejection = {
@@ -256,7 +261,21 @@ export async function POST(request: NextRequest) {
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index] as Record<string, unknown>
         const petroleumProductId = String(item.petroleum_product_id ?? "").trim()
-        if (!petroleumProductId) continue
+        if (!petroleumProductId) {
+          if (item.petroleum_inventory === true) {
+            return NextResponse.json(
+              {
+                success: false,
+                error:
+                  "Petroleum inventory can only be selected on a line with a petroleum product.",
+                code: "PETROLEUM_INVENTORY_REQUIRES_PRODUCT",
+                item_index: index,
+              },
+              { status: 422 }
+            )
+          }
+          continue
+        }
         const lineTotal =
           Math.round(
             ((Number(item.qty) || 0) * (Number(item.unit_price) || 0) -
@@ -288,7 +307,29 @@ export async function POST(request: NextRequest) {
             { status: levied.status }
           )
         }
-        petroleumByIndex.set(index, { result: levied.value, vat: levied.vat })
+        const inventoryDecision = await resolveBillLinePetroleumInventory(supabase, {
+          businessId: business_id,
+          productId: petroleumProductId,
+          transactionDate: issue_date,
+          levyComponents: levied.value.components,
+          requestedInventory: item.petroleum_inventory !== false,
+        })
+        if (!inventoryDecision.ok) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: inventoryDecision.error,
+              code: inventoryDecision.code,
+              item_index: index,
+            },
+            { status: 422 }
+          )
+        }
+        petroleumByIndex.set(index, {
+          result: levied.value,
+          vat: levied.vat,
+          inventory: inventoryDecision.value,
+        })
       }
     }
     const petroleumUnresolved = Array.from(petroleumByIndex.values()).some(
@@ -597,7 +638,24 @@ export async function POST(request: NextRequest) {
           petroleum_levies: [],
           petroleum_pricing_basis_version: 2,
           petroleum_supplier_amounts_complete: false,
-          ...(levied ? toPetroleumBillItemColumns(levied.result, levied.vat) : {}),
+          petroleum_inventory: false,
+          petroleum_recoverable_levy_total: 0,
+          petroleum_non_recoverable_levy_total: 0,
+          petroleum_inventory_policy_snapshot: null,
+          ...(levied
+            ? {
+                ...toPetroleumBillItemColumns(levied.result, levied.vat),
+                petroleum_inventory: levied.inventory.inventory,
+                petroleum_recoverable_levy_total:
+                  levied.inventory.recoverable_levy_total,
+                petroleum_non_recoverable_levy_total:
+                  levied.inventory.non_recoverable_levy_total,
+                petroleum_inventory_policy_snapshot:
+                  levied.inventory.policy_snapshot.length > 0
+                    ? levied.inventory.policy_snapshot
+                    : null,
+              }
+            : {}),
         }
       })
 

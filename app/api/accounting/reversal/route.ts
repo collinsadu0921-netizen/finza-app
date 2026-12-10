@@ -189,6 +189,31 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    // Fuel financial inventory is tied to the Supplier Bill line and its
+    // inventory receipt. A generic JE reversal would leave the bill open and
+    // the inventory evidence stale, so require the future source workflow.
+    if (originalJe.reference_type === "bill" && originalJe.reference_id) {
+      const { data: petroleumReceipt } = await dataClient
+        .from("petroleum_inventory_receipts")
+        .select("id")
+        .eq("business_id", resolvedBusinessId)
+        .eq("bill_id", originalJe.reference_id)
+        .limit(1)
+        .maybeSingle()
+
+      if (petroleumReceipt) {
+        return NextResponse.json(
+          {
+            error:
+              "This bill journal is linked to Petroleum Inventory. Reverse it through the petroleum inventory source workflow so the inventory asset and bill status remain consistent.",
+            code: "PETROLEUM_INVENTORY_REVERSAL_REQUIRES_SOURCE_WORKFLOW",
+            reason_code: "JOURNAL_NOT_REVERSIBLE",
+          },
+          { status: 409 }
+        )
+      }
+    }
+
     // After journal + business scope is proven, these reads are independent.
     const tFollow = performance.now()
     const [existingRes, periodRes, linesRes] = await Promise.all([

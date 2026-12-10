@@ -41,6 +41,7 @@ type LineItem = {
   petroleum_calculation_status?: string | null
   petroleum_levy_payable_total?: string | null
   petroleum_vat_treatment?: string | null
+  petroleum_inventory?: boolean
 }
 
 const round2 = (value: number): number => Math.round((value || 0) * 100) / 100
@@ -91,6 +92,7 @@ export default function CreateBillPage() {
       petroleum_levy_treatment: "included",
       petroleum_supplier_amounts: {},
       petroleum_calculation_status: null,
+      petroleum_inventory: true,
     },
   ])
   const [materials, setMaterials] = useState<Material[]>([])
@@ -282,6 +284,7 @@ export default function CreateBillPage() {
             petroleum_levy_treatment: "included",
             petroleum_supplier_amounts: {},
             petroleum_calculation_status: null,
+            petroleum_inventory: true,
           },
         ])
         next.subtotal = true
@@ -357,6 +360,7 @@ export default function CreateBillPage() {
         petroleum_levy_treatment: "included",
         petroleum_supplier_amounts: {},
         petroleum_calculation_status: null,
+        petroleum_inventory: true,
       },
     ])
   }
@@ -553,6 +557,7 @@ export default function CreateBillPage() {
             petroleum_levy_treatment: "included",
             petroleum_supplier_amounts: {},
             petroleum_calculation_status: null,
+            petroleum_inventory: true,
           },
         ])
         next.subtotal = true
@@ -792,6 +797,9 @@ export default function CreateBillPage() {
               material_id: item.material_id || null,
               petroleum_product_id: item.petroleum_product_id || null,
               petroleum_levy_treatment: item.petroleum_levy_treatment,
+              petroleum_inventory: item.petroleum_product_id
+                ? item.petroleum_inventory !== false
+                : false,
               petroleum_supplier_amounts: Object.entries(item.petroleum_supplier_amounts)
                 .filter(([, amount]) => String(amount).trim() !== "")
                 .map(([component_code, amount]) => ({ component_code, amount })),
@@ -1599,6 +1607,7 @@ export default function CreateBillPage() {
                                         petroleum_levy_treatment: next.treatment,
                                         petroleum_supplier_amounts: next.supplier_amounts,
                                         petroleum_vat_treatment: null,
+                                        petroleum_inventory: true,
                                         description:
                                           next.product_id &&
                                           product &&
@@ -1637,6 +1646,23 @@ export default function CreateBillPage() {
                               })
                             }}
                           />
+                        )}
+                        {item.petroleum_product_id && (
+                          <label className="mt-2 flex items-start gap-2 text-xs text-slate-700">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                              checked={item.petroleum_inventory !== false}
+                              onChange={(e) =>
+                                updateItem(item.id, "petroleum_inventory", e.target.checked)
+                              }
+                            />
+                            <span>
+                              Fuel purchased for resale — post to Petroleum Inventory (1460).
+                              Uncheck for fuel consumed by the business or expensed under the
+                              approved policy.
+                            </span>
+                          </label>
                         )}
                         {/* Per-line inventory toggle (only shown if business has materials) */}
                         {materials.length > 0 && (
