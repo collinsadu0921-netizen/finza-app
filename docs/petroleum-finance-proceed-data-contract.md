@@ -1,6 +1,6 @@
-# Petroleum Finance — Proceed Integration Data Contract (Stage 01)
+# Petroleum Finance — Proceed Integration Data Contract (Stage 01 + Stage 02)
 
-**Status:** Design contract for a future stage. No external API or COGS engine is implemented in Stage 01.
+**Status:** Stage 01 implemented (financial inventory). Stage 02 implemented (external fuel movement evidence and receipt matching). No COGS engine is implemented.
 
 ## Boundary
 
@@ -72,6 +72,49 @@ The future Proceed integration should send authenticated, business-scoped financ
 6. Posting must respect the Finza accounting period lock.
 7. Physical stock quantities are accepted only as operational context; Finza must not create tank, pump or litre stock records.
 
+## Stage 02 scope
+
+Implemented now:
+
+- Authenticated endpoint `POST /api/service/petroleum-tax/ingest/v1/fuel-movements` for one movement per request, plus `GET` status lookup by `external_movement_id` + `version`.
+- Immutable movement evidence for `receipt`, `sale`, `return`, `adjustment`, `correction` and `reversal`.
+- Receipt matching to exactly one posted Stage 01 `petroleum_inventory_receipts` row using supplier bill number + petroleum product + quantity + litres. Ambiguous or unmatched receipts are stored as `unmatched` with an explicit reason and never guess.
+- Correction/reversal linkage with immutable history (`superseded_by_movement_id` / `reversed_by_movement_id`); a corrected or reversed movement can no longer be matched or corrected again.
+- Rejection audit for invalid submissions.
+- Read-only UI at `/service/petroleum-tax/movements`.
+
+### Fuel movement payload (contract v1)
+
+| Field | Required | Notes |
+|---|---|---|
+| `external_movement_id` | Yes | Stable source identifier, 1-128 characters. |
+| `external_version` | Yes | Integer `>= 1`. |
+| `movement_type` | Yes | `receipt`, `sale`, `return`, `adjustment`, `correction`, `reversal`. |
+| `omc_product_code` | Yes | Must resolve through an active tenant OMC mapping. |
+| `product_id` | Yes | Must equal the mapped petroleum product. |
+| `quantity` | Yes | Decimal string, max 6 dp. Receipts/sales/returns `> 0`; adjustments and corrections non-zero (adjustments may be signed); reversals `0`. |
+| `unit` | Yes | `litres` only. |
+| `business_date` | Yes | ISO date. |
+| `supplier_bill_number` | Receipt | Required for receipts; used with product + quantity for the financial match. |
+| `supplier_line_reference` | No | Supplier line reference evidence. |
+| `sales_batch_reference` | No | Link to an operational sales batch. |
+| `source_reference` | No | Depot document, meter ticket or external batch reference. |
+| `parent_external_movement_id` / `parent_external_version` | Return / adjustment / reversal | References the original movement. |
+| `correction_of_external_movement_id` / `correction_of_external_version` | Correction | References the superseded movement. |
+| `reversal_reason` | Reversal | Required reason text. |
+| `notes` | No | Free text up to 1000 characters. |
+| `checksum` | Yes | Must equal Finza’s canonical SHA-256 digest of the movement fields. |
+
+### Matching and status rules
+
+1. A receipt match requires the business’s posted inventory receipt, the same petroleum product, the exact same quantity and a case-insensitive supplier bill number. A product name, amount or date alone never matches.
+2. Exactly one match → `matched` with the inventory receipt, bill and bill line recorded.
+3. Zero or multiple matches → `unmatched` with `SUPPLIER_BILL_NOT_FOUND`, `PRODUCT_QUANTITY_MISMATCH`, `AMBIGUOUS_INVENTORY_RECEIPT` or `INVENTORY_RECEIPT_ALREADY_MATCHED`.
+4. `sale`, `return` and `adjustment` are `recorded` evidence only. They never create a journal, invoice, COGS entry, inventory release or Supplier Bill change.
+5. `correction` is stored as `unmatched` / `CORRECTION_REQUIRES_REVIEW` and marks the corrected movement `superseded`. It does not automatically re-match.
+6. `reversal` is stored as `recorded` and marks the original movement `reversed`; a movement can be reversed only once.
+7. Replaying the same identity with the same digest returns the stored movement with `duplicate: true`. Different content under the same identity is a `409` conflict.
+
 ## Stage 01 scope
 
 Implemented now:
@@ -83,9 +126,8 @@ Implemented now:
 
 Not implemented now:
 
-- External Proceed API.
 - COGS calculation engine.
 - Physical stock or litre-level movement ledger.
 - Automated sale-to-COGS matching.
 
-Those are Stage 02+ deliverables.
+Those are later-stage deliverables.
