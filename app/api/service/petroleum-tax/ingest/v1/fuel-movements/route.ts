@@ -185,6 +185,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Internal error" }, { status: 500 })
     }
 
+    const duplicate = movement.is_duplicate === true
+
     return NextResponse.json(
       {
         movement: {
@@ -202,10 +204,10 @@ export async function POST(request: NextRequest) {
           unit: input.unit,
           business_date: input.business_date,
         },
-        duplicate: movement.is_duplicate === true,
+        duplicate,
         payload_digest: payloadDigest,
       },
-      { status: 201 }
+      { status: duplicate ? 200 : 201 }
     )
   } catch (err: any) {
     console.error("POST /api/service/petroleum-tax/ingest/v1/fuel-movements error:", err)

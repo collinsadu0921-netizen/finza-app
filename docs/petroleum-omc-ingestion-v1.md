@@ -149,6 +149,70 @@ Identity: `(business, source_system, external_batch_id, external_version)`.
 Returns `{ "batch": {...} | null, "rejection": { "errors": [...] } | null }`
 scoped to the credential's business and source system.
 
+## Submit an external fuel movement (Stage 02)
+
+`POST /api/service/petroleum-tax/ingest/v1/fuel-movements`
+
+One immutable movement per request. The full field list and matching rules are in
+`docs/petroleum-finance-proceed-data-contract.md`.
+
+```json
+{
+  "external_movement_id": "PROCEED-RCPT-2026-0001",
+  "external_version": 1,
+  "movement_type": "receipt",
+  "omc_product_code": "AGO",
+  "product_id": "22222222-2222-4222-8222-222222222222",
+  "quantity": "1000.000000",
+  "unit": "litres",
+  "business_date": "2026-01-15",
+  "supplier_bill_number": "SUP-BILL-0042",
+  "supplier_line_reference": "1",
+  "source_reference": "DEPOT-TICKET-991",
+  "checksum": "<canonical SHA-256>"
+}
+```
+
+- `movement_type` is `receipt`, `sale`, `return`, `adjustment`, `correction` or `reversal`.
+- The `checksum` must equal Finza's canonical SHA-256 digest (field order and
+  6-decimal quantity normalisation are defined in the data contract). A
+  mismatch is `422 CHECKSUM_MISMATCH`.
+- Receipts require `supplier_bill_number`. Finza matches exactly one posted
+  Stage 01 inventory receipt by bill number + product + quantity; it never
+  matches on name, amount or date alone.
+- Sales, returns and adjustments are evidence only. Finza creates no journal,
+  COGS, invoice, inventory release or Supplier Bill change.
+- Corrections reference `correction_of_external_movement_id`; reversals
+  reference `parent_external_movement_id` and `reversal_reason`. The original
+  row is retained and marked `superseded` or `reversed`.
+
+### Responses
+
+| Status | Meaning |
+|---|---|
+| `201` | `{ "movement": {...}, "duplicate": false }` — new movement stored |
+| `200` | `{ "movement": {...}, "duplicate": true }` — identical retry, no new movement |
+| `409 MOVEMENT_CONFLICT` | same identity, different payload digest |
+| `422 MOVEMENT_REJECTED` | database validation failed; nothing stored |
+| `422 VALIDATION_FAILED` | malformed/invalid payload; nothing stored |
+| `422 CHECKSUM_MISMATCH` | declared checksum differs from Finza's canonical digest |
+| `401 UNAUTHORIZED` | missing/invalid/revoked credentials |
+| `403 MODULE_DISABLED` | module not enabled for the credential's business |
+| `413 PAYLOAD_TOO_LARGE` | body over 1 MB |
+| `400 MALFORMED_JSON` | invalid JSON |
+
+Receipt movements return `status: "matched"` with the inventory receipt, bill
+and bill line IDs, or `status: "unmatched"` with a reason such as
+`SUPPLIER_BILL_NOT_FOUND`, `PRODUCT_QUANTITY_MISMATCH`,
+`AMBIGUOUS_INVENTORY_RECEIPT` or `INVENTORY_RECEIPT_ALREADY_MATCHED`.
+
+### Processing status
+
+`GET /api/service/petroleum-tax/ingest/v1/fuel-movements?external_movement_id=<id>&version=<n>`
+
+Returns the movement's status scoped to the credential's business and source
+system.
+
 ## Tenant visibility
 
 Business members can read their own batches, lines and rejection audit rows

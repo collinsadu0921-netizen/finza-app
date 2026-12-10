@@ -168,7 +168,7 @@ describe("POST /api/service/petroleum-tax/ingest/v1/fuel-movements", () => {
     ;(getSupabaseServiceRoleClient as jest.Mock).mockReturnValue(admin)
 
     const response = await POST(request(validPayload()))
-    expect(response.status).toBe(201)
+    expect(response.status).toBe(200)
     const body = await response.json()
     expect(body.duplicate).toBe(true)
   })
