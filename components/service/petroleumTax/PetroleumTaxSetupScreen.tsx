@@ -112,6 +112,12 @@ export default function PetroleumTaxSetupScreen() {
           >
             External fuel movements
           </Link>
+          <Link
+            href="/service/petroleum-tax/cogs"
+            className="mt-4 ml-3 inline-flex items-center rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-800 transition-colors hover:bg-amber-50 dark:border-amber-800 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-950/40"
+          >
+            Petroleum COGS
+          </Link>
         </section>
 
         <section className="rounded-xl border border-gray-200 bg-white p-6 shadow dark:border-gray-700 dark:bg-gray-800">
