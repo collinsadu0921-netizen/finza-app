@@ -177,14 +177,19 @@ One immutable movement per request. The full field list and matching rules are i
 - The `checksum` must equal Finza's canonical SHA-256 digest (field order and
   6-decimal quantity normalisation are defined in the data contract). A
   mismatch is `422 CHECKSUM_MISMATCH`.
-- Receipts require `supplier_bill_number`. Finza matches exactly one posted
-  Stage 01 inventory receipt by bill number + product + quantity; it never
-  matches on name, amount or date alone.
+- Receipts require `supplier_bill_number`. Finza matches the posted Stage 01
+  inventory receipt by bill number + product and accumulates approved receipts
+  against the bill-line quantity. A receipt may cover part or all of the
+  remaining quantity; it never matches on name, amount or date alone.
+- Receipts may arrive as whole tanker or compartment events. Finza does not
+  require Proceed to split or merge movements.
 - Sales, returns and adjustments are evidence only. Finza creates no journal,
   COGS, invoice, inventory release or Supplier Bill change.
-- Corrections reference `correction_of_external_movement_id`; reversals
-  reference `parent_external_movement_id` and `reversal_reason`. The original
-  row is retained and marked `superseded` or `reversed`.
+- Corrections reference `correction_of_external_movement_id`; receipt
+  corrections supersede the original and are re-matched against the same bill
+  line. Reversals reference `parent_external_movement_id` and
+  `reversal_reason`. The original row is retained and marked `superseded` or
+  `reversed`; reversed quantity no longer counts as received.
 
 ### Responses
 
@@ -202,9 +207,16 @@ One immutable movement per request. The full field list and matching rules are i
 | `400 MALFORMED_JSON` | invalid JSON |
 
 Receipt movements return `status: "matched"` with the inventory receipt, bill
-and bill line IDs, or `status: "unmatched"` with a reason such as
-`SUPPLIER_BILL_NOT_FOUND`, `PRODUCT_QUANTITY_MISMATCH`,
-`AMBIGUOUS_INVENTORY_RECEIPT` or `INVENTORY_RECEIPT_ALREADY_MATCHED`.
+and bill line IDs, plus a `match_position` object:
+`{ billed_quantity, received_quantity, remaining_quantity, active_receipt_count }`.
+A partial receipt is `MATCHED_PARTIAL_RECEIPT`; a receipt that completes the
+line is `MATCHED_TO_SUPPLIER_BILL_LINE`.
+
+Unmatched receipts return a reason such as `SUPPLIER_BILL_NOT_FOUND`,
+`SUPPLIER_BILL_NOT_POSTED`, `PRODUCT_LINE_NOT_FOUND`,
+`AMBIGUOUS_INVENTORY_RECEIPT`, `BILL_LINE_FULLY_RECEIVED` or
+`EXCESS_RECEIPT_QUANTITY`. An excess receipt is stored as evidence only and
+never changes the bill, the Stage 01 inventory receipt or any active match.
 
 ### Processing status
 

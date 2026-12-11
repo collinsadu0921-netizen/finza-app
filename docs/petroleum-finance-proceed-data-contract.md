@@ -78,7 +78,8 @@ Implemented now:
 
 - Authenticated endpoint `POST /api/service/petroleum-tax/ingest/v1/fuel-movements` for one movement per request, plus `GET` status lookup by `external_movement_id` + `version`.
 - Immutable movement evidence for `receipt`, `sale`, `return`, `adjustment`, `correction` and `reversal`.
-- Receipt matching to exactly one posted Stage 01 `petroleum_inventory_receipts` row using supplier bill number + petroleum product + quantity + litres. Ambiguous or unmatched receipts are stored as `unmatched` with an explicit reason and never guess.
+- Receipt matching to one posted Stage 01 `petroleum_inventory_receipts` row (one Supplier Bill line) using supplier bill number + petroleum product. Multiple approved receipts accumulate against the line's billed quantity; a single receipt no longer has to equal the whole line. Ambiguous or unmatched receipts are stored as `unmatched` with an explicit reason and never guess.
+- Cumulative receipt position (`billed`, `received`, `remaining`) exposed by `petroleum_fuel_receipt_positions` and returned by the API for matched receipts.
 - Correction/reversal linkage with immutable history (`superseded_by_movement_id` / `reversed_by_movement_id`); a corrected or reversed movement can no longer be matched or corrected again.
 - Rejection audit for invalid submissions.
 - Read-only UI at `/service/petroleum-tax/movements`.
@@ -95,8 +96,8 @@ Implemented now:
 | `quantity` | Yes | Decimal string, max 6 dp. Receipts/sales/returns `> 0`; adjustments and corrections non-zero (adjustments may be signed); reversals `0`. |
 | `unit` | Yes | `litres` only. |
 | `business_date` | Yes | ISO date. |
-| `supplier_bill_number` | Receipt | Required for receipts; used with product + quantity for the financial match. |
-| `supplier_line_reference` | No | Supplier line reference evidence. |
+| `supplier_bill_number` | Receipt | Required for receipts; identifies the posted Supplier Bill and, together with the petroleum product, the bill line. |
+| `supplier_line_reference` | No | Supplier line reference evidence. Retained for audit; it is not required for matching in v1.1. |
 | `sales_batch_reference` | No | Link to an operational sales batch. |
 | `source_reference` | No | Depot document, meter ticket or external batch reference. |
 | `parent_external_movement_id` / `parent_external_version` | Return / adjustment / reversal | References the original movement. |
@@ -107,13 +108,27 @@ Implemented now:
 
 ### Matching and status rules
 
-1. A receipt match requires the business’s posted inventory receipt, the same petroleum product, the exact same quantity and a case-insensitive supplier bill number. A product name, amount or date alone never matches.
-2. Exactly one match → `matched` with the inventory receipt, bill and bill line recorded.
-3. Zero or multiple matches → `unmatched` with `SUPPLIER_BILL_NOT_FOUND`, `PRODUCT_QUANTITY_MISMATCH`, `AMBIGUOUS_INVENTORY_RECEIPT` or `INVENTORY_RECEIPT_ALREADY_MATCHED`.
-4. `sale`, `return` and `adjustment` are `recorded` evidence only. They never create a journal, invoice, COGS entry, inventory release or Supplier Bill change.
-5. `correction` is stored as `unmatched` / `CORRECTION_REQUIRES_REVIEW` and marks the corrected movement `superseded`. It does not automatically re-match.
-6. `reversal` is stored as `recorded` and marks the original movement `reversed`; a movement can be reversed only once.
-7. Replaying the same identity with the same digest returns the stored movement with `duplicate: true`. Different content under the same identity is a `409` conflict.
+1. A receipt match requires the credential business’s posted inventory receipt, the same petroleum product and a case-insensitive supplier bill number. The posted inventory receipt identifies the bill line. Product name, amount or date alone never matches.
+2. Multiple approved receipts may match the same bill line. The active received quantity is the sum of matched `receipt` movements and matched receipt `correction` movements. Reversed and superseded movements are excluded.
+3. A receipt matches when its quantity is greater than zero and does not exceed the line’s remaining quantity. A receipt below the remaining quantity is `matched` / `MATCHED_PARTIAL_RECEIPT`; a receipt that completes the line is `matched` / `MATCHED_TO_SUPPLIER_BILL_LINE`.
+4. Zero or multiple candidate lines are `unmatched` with `SUPPLIER_BILL_NOT_FOUND`, `SUPPLIER_BILL_NOT_POSTED`, `PRODUCT_LINE_NOT_FOUND` or `AMBIGUOUS_INVENTORY_RECEIPT`. A line already fully received is `BILL_LINE_FULLY_RECEIVED`; a receipt above the remaining quantity is `EXCESS_RECEIPT_QUANTITY` and never changes the bill or the active matches.
+5. `sale`, `return` and `adjustment` are `recorded` evidence only. They never create a journal, invoice, COGS entry, inventory release or Supplier Bill change.
+6. A receipt `correction` supersedes the original and is re-matched against the same bill line using the corrected quantity. A sale or other non-receipt correction remains `unmatched` / `CORRECTION_REQUIRES_REVIEW`.
+7. A `reversal` is stored as `recorded` and marks the original movement `reversed`; a movement can be reversed only once. Reversing a matched receipt or receipt correction removes its quantity from the active received total without deleting history.
+8. Replaying the same identity with the same digest returns the stored movement with `duplicate: true` and adds no received quantity. Different content under the same identity is a `409` conflict.
+9. Concurrent receipt submissions are serialised by locking the posted inventory receipt; a later receipt is evaluated against the committed cumulative quantity and cannot over-match the line.
+
+### Partial receipt example
+
+Supplier Bill line: 30,000 litres AGO.
+
+| Event | Quantity | Active received | Remaining | Result |
+|---|---:|---:|---:|---|
+| Receipt 1 | 15,000 | 15,000 | 15,000 | `matched` / `MATCHED_PARTIAL_RECEIPT` |
+| Receipt 2 | 15,000 | 30,000 | 0 | `matched` / `MATCHED_TO_SUPPLIER_BILL_LINE` |
+| Receipt 3 | 1,000 | 30,000 | 0 | `unmatched` / `BILL_LINE_FULLY_RECEIVED` |
+
+Corrections and reversals recalculate the active received quantity from the remaining active movements. They never rewrite the original Supplier Bill or the Stage 01 inventory receipt.
 
 ## Stage 01 scope
 

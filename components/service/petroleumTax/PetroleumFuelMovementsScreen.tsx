@@ -34,11 +34,23 @@ type RejectionRow = {
   received_at: string
 }
 
+type ReceiptPosition = {
+  billed_quantity: string
+  received_quantity: string
+  remaining_quantity: string
+  active_receipt_count: number
+}
+
 type Props = {
   businessId: string
   movements: MovementRow[]
   billNumberById: Record<string, string>
+  positions: Record<string, ReceiptPosition>
   rejections: RejectionRow[]
+}
+
+function quantity(value: string | number): string {
+  return Number(value).toLocaleString("en-GB", { maximumFractionDigits: 6 })
 }
 
 function statusClass(status: string): string {
@@ -65,6 +77,7 @@ export default function PetroleumFuelMovementsScreen({
   businessId,
   movements,
   billNumberById,
+  positions,
   rejections,
 }: Props) {
   const [statusFilter, setStatusFilter] = useState("all")
@@ -100,10 +113,10 @@ export default function PetroleumFuelMovementsScreen({
       <div className="rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200">
         <p className="font-semibold">Operational evidence only</p>
         <p className="mt-1">
-          These are approved external fuel movements. A receipt can match one Stage 01
-          petroleum inventory receipt. Sales, returns, adjustments, reversals and corrections
-          are recorded as evidence only. This screen does not post journals, create invoices,
-          release inventory value or calculate COGS.
+          These are approved external fuel movements. Multiple approved receipts can cumulatively
+          match one Stage 01 petroleum inventory receipt (one Supplier Bill line). Sales, returns,
+          adjustments, reversals and corrections are recorded as evidence only. This screen does
+          not post journals, create invoices, release inventory value or calculate COGS.
         </p>
       </div>
 
@@ -139,8 +152,9 @@ export default function PetroleumFuelMovementsScreen({
               External fuel movements
             </h2>
             <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-              Matching uses the supplier bill number + petroleum product + quantity. Product
-              names, amounts and dates alone never create a match.
+              Matching uses the supplier bill number + petroleum product and accumulates approved
+              receipts against the Supplier Bill line quantity. Product names, amounts and dates
+              alone never create a match.
             </p>
           </div>
           <div className="flex gap-2">
@@ -181,6 +195,7 @@ export default function PetroleumFuelMovementsScreen({
                 <th className="py-2 pr-3">Type</th>
                 <th className="py-2 pr-3">Product</th>
                 <th className="py-2 pr-3 text-right">Quantity</th>
+                <th className="py-2 pr-3">Billed / received / remaining</th>
                 <th className="py-2 pr-3">Business date</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2 pr-3">Match / reason</th>
@@ -190,7 +205,7 @@ export default function PetroleumFuelMovementsScreen({
             <tbody>
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-6 text-center text-gray-500">
+                  <td colSpan={10} className="py-6 text-center text-gray-500">
                     No fuel movements match the selected filters.
                   </td>
                 </tr>
@@ -223,6 +238,34 @@ export default function PetroleumFuelMovementsScreen({
                       maximumFractionDigits: 6,
                     })}{" "}
                     {movement.unit}
+                  </td>
+                  <td className="py-2 pr-3 tabular-nums">
+                    {(() => {
+                      const position = movement.matched_inventory_receipt_id
+                        ? positions[movement.matched_inventory_receipt_id]
+                        : undefined
+                      if (!position) {
+                        return <span className="text-gray-400">—</span>
+                      }
+                      const remaining = Number(position.remaining_quantity)
+                      return (
+                        <div className="space-y-0.5">
+                          <div className="text-gray-500 dark:text-gray-400">
+                            Billed {quantity(position.billed_quantity)}
+                          </div>
+                          <div>Received {quantity(position.received_quantity)}</div>
+                          <div
+                            className={
+                              remaining <= 0
+                                ? "font-medium text-emerald-700 dark:text-emerald-300"
+                                : "font-medium text-amber-700 dark:text-amber-300"
+                            }
+                          >
+                            Remaining {quantity(position.remaining_quantity)}
+                          </div>
+                        </div>
+                      )
+                    })()}
                   </td>
                   <td className="py-2 pr-3 whitespace-nowrap">{movement.business_date}</td>
                   <td className="py-2 pr-3">

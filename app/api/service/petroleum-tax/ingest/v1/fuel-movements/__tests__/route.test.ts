@@ -41,20 +41,35 @@ function adminClient(options: {
   rpcError?: unknown
   statusRow?: Record<string, unknown> | null
   statusError?: unknown
+  positionRow?: Record<string, unknown> | null
+  positionError?: unknown
 }) {
   const rpc = jest.fn(() =>
     Promise.resolve({ data: options.rpcData ?? null, error: options.rpcError ?? null })
   )
   const insert = jest.fn(() => Promise.resolve({ error: null }))
-  const maybeSingle = jest.fn(() =>
-    Promise.resolve({ data: options.statusRow ?? null, error: options.statusError ?? null })
-  )
+  let currentTable = ""
+  const maybeSingle = jest.fn(() => {
+    if (currentTable === "petroleum_fuel_receipt_positions") {
+      return Promise.resolve({
+        data: options.positionRow ?? null,
+        error: options.positionError ?? null,
+      })
+    }
+    return Promise.resolve({
+      data: options.statusRow ?? null,
+      error: options.statusError ?? null,
+    })
+  })
   const builder: any = {}
   builder.select = jest.fn(() => builder)
   builder.eq = jest.fn(() => builder)
   builder.maybeSingle = maybeSingle
   builder.insert = insert
-  const from = jest.fn(() => builder)
+  const from = jest.fn((table: string) => {
+    currentTable = table
+    return builder
+  })
   return { rpc, from, insert, maybeSingle }
 }
 
@@ -95,6 +110,13 @@ const RPC_MOVEMENT = {
   matched_bill_id: "44444444-4444-4444-8444-444444444444",
   matched_bill_item_id: "55555555-5555-4555-8555-555555555555",
   is_duplicate: false,
+}
+
+const MATCH_POSITION = {
+  billed_quantity: "30000.000000",
+  received_quantity: "15000.000000",
+  remaining_quantity: "15000.000000",
+  active_receipt_count: 1,
 }
 
 describe("POST /api/service/petroleum-tax/ingest/v1/fuel-movements", () => {
@@ -161,6 +183,27 @@ describe("POST /api/service/petroleum-tax/ingest/v1/fuel-movements", () => {
         p_supplier_bill_number: "STG02-BILL-001",
       })
     )
+  })
+
+  it("returns a partial receipt with cumulative match position", async () => {
+    const admin = adminClient({
+      rpcData: [
+        {
+          ...RPC_MOVEMENT,
+          match_status_reason: "MATCHED_PARTIAL_RECEIPT",
+        },
+      ],
+      positionRow: MATCH_POSITION,
+    })
+    ;(getSupabaseServiceRoleClient as jest.Mock).mockReturnValue(admin)
+
+    const response = await POST(request(validPayload({ quantity: "15000" })))
+    expect(response.status).toBe(201)
+    const body = await response.json()
+    expect(body.movement.status).toBe("matched")
+    expect(body.movement.match_status_reason).toBe("MATCHED_PARTIAL_RECEIPT")
+    expect(body.match_position).toEqual(MATCH_POSITION)
+    expect(admin.from).toHaveBeenCalledWith("petroleum_fuel_receipt_positions")
   })
 
   it("returns duplicate true for an idempotent replay", async () => {

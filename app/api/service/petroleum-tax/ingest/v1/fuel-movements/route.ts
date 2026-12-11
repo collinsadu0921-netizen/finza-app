@@ -187,6 +187,23 @@ export async function POST(request: NextRequest) {
 
     const duplicate = movement.is_duplicate === true
 
+    let matchPosition: {
+      billed_quantity: string
+      received_quantity: string
+      remaining_quantity: string
+      active_receipt_count: number
+    } | null = null
+    if (movement.matched_inventory_receipt_id) {
+      const { data: position } = await admin
+        .from("petroleum_fuel_receipt_positions")
+        .select(
+          "billed_quantity, received_quantity, remaining_quantity, active_receipt_count"
+        )
+        .eq("inventory_receipt_id", movement.matched_inventory_receipt_id)
+        .maybeSingle()
+      matchPosition = position ?? null
+    }
+
     return NextResponse.json(
       {
         movement: {
@@ -204,6 +221,7 @@ export async function POST(request: NextRequest) {
           unit: input.unit,
           business_date: input.business_date,
         },
+        match_position: matchPosition,
         duplicate,
         payload_digest: payloadDigest,
       },
@@ -260,7 +278,24 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Movement not found" }, { status: 404 })
     }
 
-    return NextResponse.json({ movement: data })
+    let matchPosition: {
+      billed_quantity: string
+      received_quantity: string
+      remaining_quantity: string
+      active_receipt_count: number
+    } | null = null
+    if (data.matched_inventory_receipt_id) {
+      const { data: position } = await admin
+        .from("petroleum_fuel_receipt_positions")
+        .select(
+          "billed_quantity, received_quantity, remaining_quantity, active_receipt_count"
+        )
+        .eq("inventory_receipt_id", data.matched_inventory_receipt_id)
+        .maybeSingle()
+      matchPosition = position ?? null
+    }
+
+    return NextResponse.json({ movement: data, match_position: matchPosition })
   } catch (err: any) {
     console.error("GET /api/service/petroleum-tax/ingest/v1/fuel-movements error:", err)
     return NextResponse.json({ error: err.message || "Internal error" }, { status: 500 })

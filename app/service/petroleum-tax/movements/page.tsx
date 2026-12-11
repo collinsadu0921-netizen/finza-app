@@ -31,26 +31,42 @@ export default async function ServicePetroleumFuelMovementsPage({ searchParams }
   let movements: Array<Record<string, unknown>> = []
   let rejections: Array<Record<string, unknown>> = []
   let billNumberById: Record<string, string> = {}
+  let positions: Record<
+    string,
+    {
+      billed_quantity: string
+      received_quantity: string
+      remaining_quantity: string
+      active_receipt_count: number
+    }
+  > = {}
 
   if (scopedBusinessId) {
-    const [{ data: movementRows }, { data: rejectionRows }] = await Promise.all([
-      supabase
-        .from("petroleum_fuel_movements")
-        .select(
-          "id, source_system, external_movement_id, external_version, movement_type, omc_product_code, quantity, unit, business_date, status, match_status_reason, matched_inventory_receipt_id, matched_bill_id, matched_bill_item_id, supplier_bill_number, sales_batch_reference, received_at, petroleum_products(name)"
-        )
-        .eq("business_id", scopedBusinessId)
-        .order("received_at", { ascending: false })
-        .limit(500),
-      supabase
-        .from("petroleum_fuel_movement_rejections")
-        .select(
-          "id, source_system, external_movement_id, external_version, business_date, errors, received_at"
-        )
-        .eq("business_id", scopedBusinessId)
-        .order("received_at", { ascending: false })
-        .limit(50),
-    ])
+    const [{ data: movementRows }, { data: rejectionRows }, { data: positionRows }] =
+      await Promise.all([
+        supabase
+          .from("petroleum_fuel_movements")
+          .select(
+            "id, source_system, external_movement_id, external_version, movement_type, omc_product_code, quantity, unit, business_date, status, match_status_reason, matched_inventory_receipt_id, matched_bill_id, matched_bill_item_id, supplier_bill_number, sales_batch_reference, received_at, petroleum_products(name)"
+          )
+          .eq("business_id", scopedBusinessId)
+          .order("received_at", { ascending: false })
+          .limit(500),
+        supabase
+          .from("petroleum_fuel_movement_rejections")
+          .select(
+            "id, source_system, external_movement_id, external_version, business_date, errors, received_at"
+          )
+          .eq("business_id", scopedBusinessId)
+          .order("received_at", { ascending: false })
+          .limit(50),
+        supabase
+          .from("petroleum_fuel_receipt_positions")
+          .select(
+            "inventory_receipt_id, billed_quantity, received_quantity, remaining_quantity, active_receipt_count"
+          )
+          .eq("business_id", scopedBusinessId),
+      ])
 
     const productName = (row: Record<string, unknown>) => {
       const product = row.petroleum_products as { name?: string } | null
@@ -62,6 +78,17 @@ export default async function ServicePetroleumFuelMovementsPage({ searchParams }
       product_name: productName(row as Record<string, unknown>),
     }))
     rejections = rejectionRows ?? []
+    positions = Object.fromEntries(
+      (positionRows ?? []).map((row) => [
+        row.inventory_receipt_id as string,
+        {
+          billed_quantity: row.billed_quantity as string,
+          received_quantity: row.received_quantity as string,
+          remaining_quantity: row.remaining_quantity as string,
+          active_receipt_count: row.active_receipt_count as number,
+        },
+      ])
+    )
 
     const billIds = Array.from(
       new Set(
@@ -89,7 +116,7 @@ export default async function ServicePetroleumFuelMovementsPage({ searchParams }
           <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
             <PageHeader
               title="External fuel movements"
-              subtitle="Received OMC receipts, sales, returns, adjustments, corrections and reversals, with receipt-to-Supplier-Bill matching evidence."
+              subtitle="Received OMC receipts, sales, returns, adjustments, corrections and reversals, with cumulative receipt-to-Supplier-Bill matching evidence."
               actions={
                 <Link
                   href="/service/petroleum-tax"
@@ -101,8 +128,8 @@ export default async function ServicePetroleumFuelMovementsPage({ searchParams }
             />
             <p className="mb-6 text-sm text-gray-500 dark:text-gray-400">
               Stage 02 stores operational movement evidence only. It does not calculate COGS,
-              release inventory value, create invoices or post journals. Receipt matches use the
-              supplier bill number, product and quantity; product names, amounts or dates alone
+              release inventory value, create invoices or post journals. Multiple approved receipts
+              can cumulatively match one Supplier Bill line; product names, amounts or dates alone
               never create a match.
             </p>
             {scopedBusinessId ? (
@@ -114,6 +141,7 @@ export default async function ServicePetroleumFuelMovementsPage({ searchParams }
                   >["movements"]
                 }
                 billNumberById={billNumberById}
+                positions={positions}
                 rejections={
                   rejections as unknown as React.ComponentProps<
                     typeof PetroleumFuelMovementsScreen
