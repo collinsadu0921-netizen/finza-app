@@ -164,10 +164,21 @@ Dr 5010 5,000.00 / Cr 1460 5,000.00.
 
 | Item | Value |
 |---|---|
+| Branch | `fix/petroleum-inventory-write-security` |
+| Security code commits | `fef7d787`, `53d8fec4` |
 | Migration 745 | `petroleum_inventory_write_security` |
 | Migration 746 | `petroleum_inventory_receipt_foreign_keys` |
-| Authenticated direct INSERT | `42501 permission denied` |
+| Staging SQL | 745 and 746 recorded |
+| Direct authenticated INSERT | `42501 permission denied` |
+| Direct authenticated UPDATE/DELETE | `42501 permission denied` |
+| Anonymous INSERT | `42501 permission denied` |
 | Posted bill deletion | `23503` FK restriction |
 | Legitimate bill receipt | 300,000.00 / posted |
+| Legitimate COGS posting | Dr 5010 1,000 / Cr 1460 1,000 (rollback fixture) |
 | COGS summary | unchanged at 300,000 / 150,000 / 5,000 / 295,000 |
+| Runtime deployment | `dpl_J8K9hv8GgXzahcFYCJkBMqJH2Qav` — Ready |
+| Deployment URL | `https://finza-app-git-staging-collins-projects-f49524b8.vercel.app` |
 | Production | unchanged |
+
+A docs-only commit after the report does not change runtime code. It redeploys the same
+security migration/runtime state to the staging alias.
