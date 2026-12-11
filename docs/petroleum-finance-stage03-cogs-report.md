@@ -245,7 +245,12 @@ Edge cases covered:
 
 - Branch: `feat/petroleum-finance-stage03`
 - Code commit: `6a5b31dc9013f0dbc680c13346f4f7d1204c24f5`
+- Branch head after the delivery report: `b1af6c89`
 - Migration 744: applied and recorded on staging
-- Staging deployment: confirmed separately in the final hand-off after the build reaches
-  Ready
+- Staging deployment: `dpl_Gd4VZp72JLEUqYPwrJp42E5TcRHd` — **Ready**
+- Staging URL: `https://finza-app-git-staging-collins-projects-f49524b8.vercel.app`
+- Runtime deployed commit: `b1af6c89447e020b5bb8767f016dc3c7c3944d17` (`staging` branch)
+- The final report commit is documentation-only and changes no runtime code
+- Smoke check: `/service/petroleum-tax/cogs` redirects to login (route present, not 404);
+  `/api/service/petroleum-tax/cogs/policy` returns the expected `401 UNAUTHORIZED`
 - Production: unchanged
