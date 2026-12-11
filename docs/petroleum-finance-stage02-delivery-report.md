@@ -1,5 +1,12 @@
 # Petroleum Finance — Stage 02 Delivery Report
 
+> **Superseded for receipt matching:** migration
+> `743_petroleum_partial_receipt_matching.sql` removes the one-live-receipt
+> constraint and the exact-quantity requirement. This document remains the
+> historical Stage 02 delivery record. See
+> `docs/petroleum-finance-stage02-partial-receipts-report.md` for the cumulative
+> partial-receipt fix.
+
 **Stage:** 02 — external fuel movement evidence, matching and corrections  
 **Branch:** `feat/petroleum-finance-stage02`  
 **Commits:** `644e7119` (implementation), `f2048373` (endpoint documentation and replay status)  

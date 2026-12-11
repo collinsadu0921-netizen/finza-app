@@ -6,6 +6,10 @@
 **Starting point:** `5adc56a7`  
 **Migration:** `supabase/migrations/743_petroleum_partial_receipt_matching.sql` (applied to staging)  
 **Staging Supabase:** `adonhhtooawkeemdqqeo`  
+**Staging deployment:** commit `99681963`; Vercel preview deployment
+`dpl_GoBPcHqRBGLkhfQPa8YE3bZVXuyH`
+(`https://finza-59mjmgok1-collins-projects-f49524b8.vercel.app`) reported
+**Ready** and aliased to the staging branch URL  
 **Production:** not changed
 
 ## 1. Root cause
